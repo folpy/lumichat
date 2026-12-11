@@ -59,6 +59,7 @@ final class ChatViewModel {
     // Přechodný stav UI ( bez @State – kompilovatelné i bez Xcode maker ).
     var searchText: String = ""
     var apiKeyDraft: String = ""
+    var newRuleDraft: String = ""
     var apiKeySavedConfirmation: Bool = false
     var mcpConfigDraft: MCPConfigFile = MCPConfigFile.load()
     var mcpIsTesting: Bool = false
@@ -613,7 +614,7 @@ final class ChatViewModel {
 
     private func buildAPIMessages(conversation: Conversation) -> [APIMessage] {
         var messages: [APIMessage] = []
-        let systemPrompt = settings.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let systemPrompt = settings.effectiveSystemPrompt
         if !systemPrompt.isEmpty {
             messages.append(APIMessage(role: .system, content: systemPrompt))
         }

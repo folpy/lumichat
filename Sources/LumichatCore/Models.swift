@@ -559,6 +559,37 @@ extension StoredMessage {
     }
 }
 
+/// Jedno pravidlo/instrukce pro agenty – udržované jako seznam v nastavení,
+/// odesílá se modelu v systémovém promptu (pokud je zapnuté).
+public struct AgentRule: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID = UUID()
+    public var text: String
+    public var isEnabled: Bool = true
+
+    public init(id: UUID = UUID(), text: String, isEnabled: Bool = true) {
+        self.id = id
+        self.text = text
+        self.isEnabled = isEnabled
+    }
+}
+
+public enum SystemPromptComposer {
+    /// Složí systémový prompt z volného základu a zapnutých pravidel.
+    public static func compose(base: String, rules: [AgentRule]) -> String {
+        var parts: [String] = []
+        let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBase.isEmpty { parts.append(trimmedBase) }
+        let enabled = rules
+            .filter { $0.isEnabled }
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !enabled.isEmpty {
+            parts.append("Pravidla, která musíš dodržovat:\n" + enabled.map { "- \($0)" }.joined(separator: "\n"))
+        }
+        return parts.joined(separator: "\n\n")
+    }
+}
+
 /// Řazení sidebaru podle dnů: Dnes / Včera / Starší (podle poslední aktivity).
 public enum ConversationGrouping {
     public static func groups(

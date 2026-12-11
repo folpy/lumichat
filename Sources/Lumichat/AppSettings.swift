@@ -52,6 +52,13 @@ final class AppSettings {
     var approvalMode: ApprovalMode {
         didSet { defaults.set(approvalMode.rawValue, forKey: Keys.approvalMode) }
     }
+    var agentRules: [AgentRule] {
+        didSet {
+            if let data = try? JSONEncoder().encode(agentRules) {
+                defaults.set(data, forKey: Keys.agentRules)
+            }
+        }
+    }
     /// Zobrazovat v chatu plné výstupy nástrojů. Výchozí false – u nástrojů jsou vidět jen stručné kroky.
     var showToolDetails: Bool {
         didSet { defaults.set(showToolDetails, forKey: Keys.showToolDetails) }
@@ -69,6 +76,7 @@ final class AppSettings {
         static let alwaysAllowedTools = "settings.alwaysAllowedTools"
         static let approvalMode = "settings.approvalMode"
         static let showToolDetails = "settings.showToolDetails"
+        static let agentRules = "settings.agentRules"
         static let modelsByProvider = "settings.modelsByProvider"
     }
 
@@ -77,7 +85,7 @@ final class AppSettings {
         // Migrace nastavení ze staré domény (přejmenování cz.localaichat.app -> dev.lumichat.app).
         if defaults.string(forKey: Keys.provider) == nil,
            let legacy = UserDefaults(suiteName: "cz.localaichat.app") {
-            for key in [Keys.provider, Keys.systemPrompt, Keys.temperatureEnabled, Keys.temperature, Keys.favorites, Keys.alwaysAllowedTools, Keys.approvalMode, Keys.showToolDetails, Keys.modelsByProvider] {
+            for key in [Keys.provider, Keys.systemPrompt, Keys.temperatureEnabled, Keys.temperature, Keys.favorites, Keys.alwaysAllowedTools, Keys.approvalMode, Keys.showToolDetails, Keys.agentRules, Keys.modelsByProvider] {
                 if let value = legacy.object(forKey: key) {
                     defaults.set(value, forKey: key)
                 }
@@ -91,6 +99,8 @@ final class AppSettings {
         alwaysAllowedTools = Set(defaults.stringArray(forKey: Keys.alwaysAllowedTools) ?? [])
         approvalMode = ApprovalMode(rawValue: defaults.string(forKey: Keys.approvalMode) ?? "") ?? .ask
         showToolDetails = defaults.bool(forKey: Keys.showToolDetails)
+        agentRules = defaults.data(forKey: Keys.agentRules)
+            .flatMap { try? JSONDecoder().decode([AgentRule].self, from: $0) } ?? []
         if let data = defaults.data(forKey: Keys.modelsByProvider),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
             modelsByProvider = Dictionary(
@@ -126,6 +136,11 @@ final class AppSettings {
     }
 
     var effectiveTemperature: Double? { temperatureEnabled ? temperature : nil }
+
+    /// Systémový prompt pro nové běhy: volný základ + zapnutá pravidla ze seznamu.
+    var effectiveSystemPrompt: String {
+        SystemPromptComposer.compose(base: systemPrompt, rules: agentRules)
+    }
 }
 
 private extension Dictionary where Key == ProviderKind {

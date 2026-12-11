@@ -104,6 +104,7 @@ public enum TestCases {
         results.append(await testQuestionTool())
         results.append(testToolSequenceNormalizer())
         results.append(testToolResultSummary())
+        results.append(testSystemPromptComposer())
         results.append(await testCompositeExecutor())
         results.append(testMarkdownExport())
         results.append(testTitleGeneration())
@@ -557,6 +558,29 @@ public enum TestCases {
         checker.expectEqual(ToolCall(id: "4", name: "ask_question", arguments: "{}").activityDescription, "Ptá se tě na doplňující otázku", "ask_question lidsky")
         checker.expectEqual(ToolCall(id: "5", name: "filesystem__read_text_file", arguments: "{}").activityDescription, "Používá nástroj: read text file", "MCP nástroj lidsky")
         return TestResult(name: "Stručné shrnutí výsledků nástrojů pro chat", failures: checker.failures)
+    }
+
+    static func testSystemPromptComposer() -> TestResult {
+        var checker = Checker()
+        checker.expectEqual(SystemPromptComposer.compose(base: "", rules: []), "", "prázdné vstupy")
+        checker.expectEqual(SystemPromptComposer.compose(base: "  Buď stručný. ", rules: []), "Buď stručný.", "jen základ")
+        let rules = [
+            AgentRule(text: "Piš stručně a srozumitelně.", isEnabled: true),
+            AgentRule(text: "Vypnuté pravidlo.", isEnabled: false),
+            AgentRule(text: "   ", isEnabled: true),
+            AgentRule(text: "Netechnicky.", isEnabled: true),
+        ]
+        checker.expectEqual(
+            SystemPromptComposer.compose(base: "Jsi pomocník.", rules: rules),
+            "Jsi pomocník.\n\nPravidla, která musíš dodržovat:\n- Piš stručně a srozumitelně.\n- Netechnicky.",
+            "základ + jen zapnutá neprázdná pravidla"
+        )
+        checker.expectEqual(
+            SystemPromptComposer.compose(base: "", rules: rules),
+            "Pravidla, která musíš dodržovat:\n- Piš stručně a srozumitelně.\n- Netechnicky.",
+            "jen pravidla"
+        )
+        return TestResult(name: "Skládání systémového promptu z pravidel pro agenty", failures: checker.failures)
     }
 
     static func testCompositeExecutor() async -> TestResult {

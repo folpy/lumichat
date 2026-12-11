@@ -39,6 +39,30 @@ private struct GeneralSettingsTab: View {
     private var showToolDetailsBinding: Binding<Bool> {
         Binding(get: { settings.showToolDetails }, set: { settings.showToolDetails = $0 })
     }
+    private var newRuleBinding: Binding<String> {
+        Binding(get: { viewModel.newRuleDraft }, set: { viewModel.newRuleDraft = $0 })
+    }
+
+    private func ruleTextBinding(for id: UUID) -> Binding<String> {
+        Binding(
+            get: { settings.agentRules.first(where: { $0.id == id })?.text ?? "" },
+            set: { if let index = settings.agentRules.firstIndex(where: { $0.id == id }) { settings.agentRules[index].text = $0 } }
+        )
+    }
+
+    private func ruleEnabledBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { settings.agentRules.first(where: { $0.id == id })?.isEnabled ?? false },
+            set: { if let index = settings.agentRules.firstIndex(where: { $0.id == id }) { settings.agentRules[index].isEnabled = $0 } }
+        )
+    }
+
+    private func addRule() {
+        let text = viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        settings.agentRules.append(AgentRule(text: text))
+        viewModel.newRuleDraft = ""
+    }
     private var apiKeyBinding: Binding<String> {
         Binding(get: { viewModel.apiKeyDraft }, set: { viewModel.apiKeyDraft = $0 })
     }
@@ -97,7 +121,7 @@ private struct GeneralSettingsTab: View {
             Section("Chování") {
                 LabeledContent("Systémový prompt") {
                     TextEditor(text: systemPromptBinding)
-                        .frame(height: 64)
+                        .frame(height: 96)
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
                 }
                 Toggle("Zobrazovat podrobnosti nástrojů", isOn: showToolDetailsBinding)
@@ -113,6 +137,41 @@ private struct GeneralSettingsTab: View {
                             .monospacedDigit()
                     }
                 }
+            }
+
+            Section("Pravidla pro agenty") {
+                if settings.agentRules.isEmpty {
+                    Text("Zatím žádná pravidla. Přidej první instrukci níže — bude platit pro všechny konverzace.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(settings.agentRules) { rule in
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: ruleEnabledBinding(for: rule.id))
+                            .labelsHidden()
+                            .help(rule.isEnabled ? "Pravidlo je zapnuté" : "Pravidlo je vypnuté")
+                        TextField("Pravidlo", text: ruleTextBinding(for: rule.id))
+                            .textFieldStyle(.roundedBorder)
+                        Button(role: .destructive) {
+                            settings.agentRules.removeAll { $0.id == rule.id }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Smazat pravidlo")
+                        .accessibilityLabel("Smazat pravidlo")
+                    }
+                }
+                HStack(spacing: 8) {
+                    TextField("Nová instrukce… (např. Piš stručně a srozumitelně)", text: newRuleBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { addRule() }
+                    Button("Přidat") { addRule() }
+                        .disabled(viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Text("Zapnutá pravidla se posílají modelu na začátku každé konverzace. Můžeš je kdykoli upravit, vypnout nebo smazat — změna platí od další zprávy.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

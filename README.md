@@ -27,6 +27,8 @@ let the model work with files and MCP tools — with you in control of every ste
 - **Tidy tool activity** — tool calls show as compact one-line steps by default; full output can be
   expanded per message or enabled globally in Settings
 - **Auto-growing composer**, reasoning display for reasoning models, and automatic updates via Sparkle
+- **Custom agent rules** — keep a list of standing instructions in Settings (e.g. “write concisely and
+  non-technically”), toggle each on/off or edit anytime; enabled rules are sent with every conversation
 
 ## Quick start
 
