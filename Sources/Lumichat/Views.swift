@@ -299,12 +299,15 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let error = viewModel.errorMessage(for: conversation.id) {
+            if let error = viewModel.errorMessage(for: conversation.id) ?? viewModel.mcpWarnings[conversation.id] {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     Text(error).font(.callout).lineLimit(3)
                     Spacer()
-                    Button { viewModel.clearError(for: conversation.id) } label: {
+                    Button {
+                        viewModel.clearError(for: conversation.id)
+                        viewModel.clearMCPWarning(for: conversation.id)
+                    } label: {
                         Image(systemName: "xmark")
                     }
                     .buttonStyle(.borderless)
@@ -617,7 +620,16 @@ struct ChatView: View {
         HStack(spacing: 10) {
             Image(systemName: "hammer.fill").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                if pending.call.name == "write_file" || pending.call.name == "read_file" || pending.call.name == "list_directory",
+                if pending.call.name == "fetch_url" || pending.call.name == "inspect_url",
+                   let args = JSONValue(jsonString: pending.call.arguments),
+                   let url = args["url"]?.stringValue {
+                    Text(pending.call.name == "fetch_url" ? "Stáhnout stránku?" : "Otevřít stránku v prohlížeči?")
+                        .font(.callout.weight(.semibold))
+                    Text(url)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .lineLimit(1)
+                        .textSelection(.enabled)
+                } else if pending.call.name == "write_file" || pending.call.name == "read_file" || pending.call.name == "list_directory",
                    let args = JSONValue(jsonString: pending.call.arguments),
                    let path = args["path"]?.stringValue {
                     Text(pending.call.name == "write_file" ? "Zapsat soubor?" : pending.call.name == "read_file" ? "Přečíst soubor?" : "Prohlédnout složku?")

@@ -99,6 +99,8 @@ public enum TestCases {
         results.append(testMCPCallResultParsing())
         results.append(testConversationStore())
         results.append(await testLiveMCPServer())
+        results.append(await testMCPConcurrentStart())
+        results.append(await testWebTools())
         results.append(testMultimodalEncoding())
         results.append(testAttachmentStore())
         results.append(await testFileTools())
@@ -442,6 +444,106 @@ public enum TestCases {
         await client.stop()
         return TestResult(name: "Živý MCP server přes stdio (initialize/list/call)", failures: checker.failures)
     }
+    static func testMCPConcurrentStart() async -> TestResult {
+        var checker = Checker()
+        // Regrese: při prvním běhu chatu startují MCP servery souběžně (availableTools enginu
+        // + testMCP z ChatViewModel). Druhé volání nesmí vrátit prázdné nástroje uprostřed startu,
+        // jinak model pro celý běh žádné MCP nástroje (např. prohlížeč) nedostane.
+        let thisFile = URL(fileURLWithPath: #file)
+        let script = thisFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Support/fake_mcp_server.py")
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            return TestResult(name: "Souběžný start MCP (regrese prázdných nástrojů)", failures: ["Chybí skript \(script.path)"])
+        }
+        let config = MCPServerConfig(name: "fake", command: "python3", args: [script.path])
+        let registry = MCPToolRegistry(configs: [config])
+        async let started = registry.startAll()
+        async let definitions = registry.availableTools()
+        let startedTools = await started.flatMap { $0.tools.map(\.name) }
+        let definitionNames = await definitions.map(\.name)
+        checker.expect(startedTools.contains("echo"), "startAll vrátil nástroje: \(startedTools)")
+        checker.expectEqual(definitionNames, ["fake__echo", "fake__echo_image"], "souběžné availableTools vrátily nástroje, ne prázdno: \(definitionNames)")
+        await registry.stopAll()
+        return TestResult(name: "Souběžný start MCP serverů (čeká na doběhnutí)", failures: checker.failures)
+    }
+
+    static func testWebTools() async -> TestResult {
+        var checker = Checker()
+
+        // Extrakce HTML: titulek, text bez skriptů/stylů, entity, relativní odkazy resolvované.
+        let html = """
+        <html><head><title> Můj &amp; test </title><style>body{color:red}</style></head>
+        <body><script>tajnySkript()</script><h1>Nadpis</h1><p>První &lt;řádek&gt; a&nbsp;mezera &#8212; pomlčka.</p>
+        <p>Odkaz <a href="/stranka">Doprostřed</a> a <a href="https://example.com/a">Ven</a>
+        <a href="#kotva">Kotva</a> <a href="/stranka">Podruhé</a></p></body></html>
+        """
+        let page = WebPageExtractor.extract(html: html, baseURL: URL(string: "http://localhost:5173/app/")!)
+        checker.expectEqual(page.title, "Můj & test", "titulek s entitou")
+        checker.expect(page.text.contains("Nadpis"), "text obsahuje nadpis: \(page.text)")
+        checker.expect(page.text.contains("První <řádek> a mezera — pomlčka."), "entity v textu: \(page.text)")
+        checker.expect(!page.text.contains("tajnySkript"), "skript se do textu nedostal")
+        checker.expect(!page.text.contains("color:red"), "styly se do textu nedostaly")
+        checker.expectEqual(page.links.map(\.url), ["http://localhost:5173/stranka", "https://example.com/a"], "odkazy resolvované, bez kotvy a duplicit: \(page.links)")
+
+        // Normalizace adres: localhost přes http, veřejná přes https, jen http(s) a bez přihlášení v URL.
+        checker.expectEqual(try? WebURLNormalizer.normalize("localhost:5173/x").absoluteString, "http://localhost:5173/x", "localhost bez schématu -> http")
+        checker.expectEqual(try? WebURLNormalizer.normalize("example.com").absoluteString, "https://example.com", "veřejná bez schématu -> https")
+        checker.expectEqual(try? WebURLNormalizer.normalize("  http://127.0.0.1:3000  ").absoluteString, "http://127.0.0.1:3000", "IP localhost zachována")
+        checker.expect((try? WebURLNormalizer.normalize("ftp://example.com")) == nil, "ftp odmítnuto")
+        checker.expect((try? WebURLNormalizer.normalize("https://user:heslo@example.com")) == nil, "přihlašovací údaje v URL odmítnuty")
+        checker.expect((try? WebURLNormalizer.normalize("http://169.254.169.254/latest")) == nil, "cloud metadata odmítnuta")
+        checker.expect((try? WebURLNormalizer.normalize("")) == nil, "prázdná adresa odmítnuta")
+
+        // Parsování argumentů inspectu: výchozí hodnoty a ořez rozsahů.
+        let parsed = try? WebPageRequest.parse(arguments: "{\"url\":\"localhost:5173\",\"width\":99999,\"height\":10,\"wait_ms\":-5}", toolName: "inspect_url")
+        checker.expectEqual(parsed?.url.absoluteString, "http://localhost:5173", "inspect url normalizována")
+        checker.expectEqual(parsed?.width, 2560, "šířka oříznutá na maximum")
+        checker.expectEqual(parsed?.height, 320, "výška oříznutá na minimum")
+        checker.expectEqual(parsed?.waitMilliseconds, 0, "wait_ms oříznutý na 0")
+        checker.expectEqual(parsed?.includeScreenshot, true, "screenshot výchozí zapnutý")
+        checker.expect((try? WebPageRequest.parse(arguments: "{}", toolName: "inspect_url")) == nil, "chybějící url odmítnuta")
+
+        // fetch_url s falešným fetcherem: HTML, JSON, binární odpověď a selhání sítě.
+        func fakeFetcher(status: Int, contentType: String, body: String) -> WebFetchToolExecutor.Fetcher {
+            { url in WebFetchToolExecutor.Response(statusCode: status, finalURL: url, contentType: contentType, data: Data(body.utf8)) }
+        }
+        let htmlTools = WebFetchToolExecutor(fetcher: fakeFetcher(status: 200, contentType: "text/html; charset=utf-8", body: html))
+        checker.expectEqual(await htmlTools.availableTools().map(\.name), ["fetch_url"], "fetch_url nástroj")
+        do {
+            let result = try await htmlTools.execute(ToolCall(id: "1", name: "fetch_url", arguments: "{\"url\":\"localhost:5173\"}"))
+            checker.expect(result.text.contains("Stav: 200"), "HTML výsledek se stavem: \(result.text.prefix(120))")
+            checker.expect(result.text.contains("Nadpis"), "HTML výsledek obsahuje text stránky")
+            checker.expect(result.text.contains("http://localhost:5173/stranka"), "relativní odkaz je resolvovaný vůči stažené adrese")
+        } catch {
+            checker.expect(false, "fetch HTML selhal: \(error.localizedDescription)")
+        }
+        let jsonTools = WebFetchToolExecutor(fetcher: fakeFetcher(status: 404, contentType: "application/json", body: "{\"error\":\"nenalezeno\"}"))
+        do {
+            let result = try await jsonTools.execute(ToolCall(id: "2", name: "fetch_url", arguments: "{\"url\":\"https://api.example.com/x\"}"))
+            checker.expect(result.text.contains("Stav: 404"), "JSON zachová chybový stav: \(result.text.prefix(160))")
+            checker.expect(result.text.contains("nenalezeno"), "JSON tělo vráceno")
+        } catch {
+            checker.expect(false, "fetch JSON selhal: \(error.localizedDescription)")
+        }
+        let binaryTools = WebFetchToolExecutor(fetcher: fakeFetcher(status: 200, contentType: "image/png", body: "PNGDATA"))
+        do {
+            let result = try await binaryTools.execute(ToolCall(id: "3", name: "fetch_url", arguments: "{\"url\":\"https://example.com/i.png\"}"))
+            checker.expect(result.text.contains("binární"), "binární odpověď bez výpisu obsahu: \(result.text)")
+        } catch {
+            checker.expect(false, "fetch binární selhal: \(error.localizedDescription)")
+        }
+        let failingTools = WebFetchToolExecutor(fetcher: { _ in throw MCPError.processExited })
+        do {
+            _ = try await failingTools.execute(ToolCall(id: "4", name: "fetch_url", arguments: "{\"url\":\"http://localhost:9999\"}"))
+            checker.expect(false, "selhání fetche mělo vyhodit chybu srozumitelně pro model")
+        } catch {
+            checker.expect(error.localizedDescription.contains("nepodařilo stáhnout"), "chyba fetche vysvětlena: \(error.localizedDescription)")
+        }
+        return TestResult(name: "Vestavěné webové nástroje (fetch_url, extrakce, normalizace)", failures: checker.failures)
+    }
+
     static func testMultimodalEncoding() -> TestResult {
         var checker = Checker()
         let message = APIMessage(
@@ -611,6 +713,9 @@ public enum TestCases {
         checker.expectEqual(ToolCall(id: "3", name: "write_file", arguments: "{\"path\":\"ZADANI.md\",\"content\":\"x\"}").activityDescription, "Ukládá soubor ZADANI.md", "write_file lidsky")
         checker.expectEqual(ToolCall(id: "4", name: "ask_question", arguments: "{}").activityDescription, "Ptá se tě na doplňující otázku", "ask_question lidsky")
         checker.expectEqual(ToolCall(id: "5", name: "filesystem__read_text_file", arguments: "{}").activityDescription, "Používá nástroj: read text file", "MCP nástroj lidsky")
+        checker.expectEqual(ToolCall(id: "6", name: "fetch_url", arguments: "{\"url\":\"http://localhost:5173/x\"}").activityDescription, "Stahuje stránku localhost:5173", "fetch_url lidsky s hostitelem")
+        checker.expectEqual(ToolCall(id: "7", name: "inspect_url", arguments: "{\"url\":\"example.com\"}").activityDescription, "Otevírá stránku example.com v prohlížeči", "inspect_url lidsky")
+        checker.expectEqual(summary("URL: http://localhost:5173 | Stav: 200\nTitulek: Ahoj", "fetch_url"), "URL: http://localhost:5173 | Stav: 200", "fetch_url shrnutí = první řádek")
         return TestResult(name: "Stručné shrnutí výsledků nástrojů pro chat", failures: checker.failures)
     }
 

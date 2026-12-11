@@ -524,6 +524,7 @@ extension ToolCall {
     public var activityDescription: String {
         let args = JSONValue(jsonString: arguments)
         let path = args?["path"]?.stringValue
+        let urlHost = args?["url"]?.stringValue.flatMap { WebURLNormalizer.hostLabel($0) }
         switch name {
         case "list_directory":
             return "Prohlíží projekt"
@@ -533,6 +534,10 @@ extension ToolCall {
             return path.map { "Ukládá soubor \($0)" } ?? "Ukládá soubor"
         case "ask_question":
             return "Ptá se tě na doplňující otázku"
+        case "fetch_url":
+            return urlHost.map { "Stahuje stránku \($0)" } ?? "Stahuje stránku z webu"
+        case "inspect_url":
+            return urlHost.map { "Otevírá stránku \($0) v prohlížeči" } ?? "Otevírá stránku v prohlížeči"
         default:
             // MCP nástroje se exponují jako "<server>__<tool_name>".
             let toolPart = name.components(separatedBy: "__").last ?? name
@@ -555,6 +560,10 @@ extension StoredMessage {
         }
         if toolName == "write_file" {
             return content
+        }
+        if toolName == "fetch_url" || toolName == "inspect_url" {
+            // První řádek výsledku nese URL/stav/titulek – to je pro náhled kroku to podstatné.
+            return String((content.split(separator: "\n").first.map(String.init) ?? content).prefix(160))
         }
         if toolName == "ask_question" {
             let answer = content.components(separatedBy: "\n").dropFirst()

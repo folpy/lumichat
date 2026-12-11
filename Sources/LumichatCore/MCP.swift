@@ -573,6 +573,11 @@ public actor MCPToolRegistry: ToolExecuting {
     private var clients: [String: MCPClient] = [:]
     private var routing: [String: (server: String, tool: String)] = [:]
     private var started = false
+    // Probíhající start: souběžné volání startAll/availableTools na něj musí počkat –
+    // jinak (kvůli reentrancy aktoru) vrátí prázdné nástroje a model pak pro celý běh
+    // žádné MCP nástroje nedostane (např. prohlížeč), i když server vzápětí naběhne.
+    private var isStarting = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
     public private(set) var lastErrors: [String: String] = [:]
 
     public init(configs: [MCPServerConfig]) {
@@ -596,7 +601,21 @@ public actor MCPToolRegistry: ToolExecuting {
     @discardableResult
     public func startAll() async -> [(server: String, tools: [MCPToolInfo], error: String?)] {
         if started { return await status() }
-        started = true
+        if isStarting {
+            // Jiné volání právě startuje – počkej na jeho dokončení a vrať skutečný stav,
+            // ne prázdný seznam uprostřed startu.
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                startWaiters.append(continuation)
+            }
+            return await status()
+        }
+        isStarting = true
+        defer {
+            isStarting = false
+            let waiters = startWaiters
+            startWaiters.removeAll()
+            waiters.forEach { $0.resume() }
+        }
         var results: [(server: String, tools: [MCPToolInfo], error: String?)] = []
         for config in configs {
             let client = MCPClient(config: config)
@@ -613,6 +632,10 @@ public actor MCPToolRegistry: ToolExecuting {
                 results.append((config.name, [], error.localizedDescription))
             }
         }
+        // Označeno jako spuštěné jen když aspoň jeden server opravdu naběhl – když všechny
+        // selhaly (např. první npx stažení balíčku nestihlo timeout), další volání start zopakuje,
+        // místo aby navždy vracelo prázdné nástroje do restartu aplikace.
+        started = results.contains { $0.error == nil }
         return results
     }
 
@@ -665,5 +688,9 @@ public actor MCPToolRegistry: ToolExecuting {
         clients.removeAll()
         routing.removeAll()
         started = false
+        isStarting = false
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        waiters.forEach { $0.resume() }
     }
 }

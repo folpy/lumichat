@@ -19,6 +19,10 @@ let the model work with files and MCP tools — with you in control of every ste
 - **Built-in file tools** (`write_file`, `read_file`, `list_directory`) — e.g. to prepare a brief for a
   coding agent as `ZADANI.md`. Every call is approved by you first, with a preview of path and content;
   writes are limited to your home directory and `/tmp`
+- **Built-in web tools** (`fetch_url`, `inspect_url`) — the agent can open a running web app/page
+  (including `http://localhost:…`) and actually check it: fetched content/API responses, or a page rendered
+  in the built-in browser with a screenshot, visible text, links and horizontal-overflow info, at a chosen
+  window size (e.g. a phone viewport). No external Chrome MCP needed — it still works if that server is down
 - **Approval modes** in the composer: **Ask** (before every tool), **Allow files** (file tools run
   without asking, MCP tools still ask), or **Allow everything**. MCP tools can also be always-allowed per tool
 - **The model can ask you questions mid-task** (`ask_question`) — a card appears in the chat with clickable

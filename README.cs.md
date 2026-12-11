@@ -65,8 +65,8 @@ Markdown bloky, konfiguraci MCP, JSON úložiště a živý MCP server (`Tests/S
 V záložce Nastavení → **MCP nástroje** přidej server (příkaz + argumenty, např. `npx -y @modelcontextprotocol/server-filesystem /cesta`).
 Konfigurace se ukládá do `~/Library/Application Support/Lumichat/mcp.json` a podporuje i formát
 Claude Desktop (`mcpServers`). Volání nástrojů se schvaluje v chatu (Povolit jednou / Vždy povolit
-pro daný nástroj / Zamítnout); režim schvalování v composeru (**Ptát se / Povolit soubory / Povolit vše**)
-rozhoduje, zda se má ptát pokaždé, jen u MCP nástrojů, anebo nikdy.
+pro daný nástroj / Zamítnout); režim schvalování v composeru (**Ptát se / Povolit soubory a web / Povolit vše**)
+rozhoduje, zda se má ptát pokaždé, jen u MCP nástrojů, anebo nikdy. Když se MCP server při běhu nespustí, aplikace start při dalším běhu zopakuje a chybu ukáže varováním v chatu, ne jen v Nastavení.
 
 > MCP servery běží lokálně s právy uživatele, proto aplikace cílí na distribuci mimo App Store
 > (Developer ID + notarizace). App Store sandbox spouštění lokálních procesů neumožňuje.
@@ -80,6 +80,7 @@ rozhoduje, zda se má ptát pokaždé, jen u MCP nástrojů, anebo nikdy.
   Textové soubory se přilepí do obsahu zprávy.
 - **Otázky modelu** (vestavěný nástroj `ask_question`): když model potřebuje upřesnění nebo rozhodnutí, položí otázku přímo v aplikaci (karta nad composerem, volitelně s nabídkou možností) a počká na odpověď; odpověď běh dostane jako výsledek nástroje a pokračuje dál. Otázku lze přeskočit.
 - **Zobrazení kroků nástrojů**: v chatu jsou u nástrojů ve výchozím stavu vidět jen stručné kroky (název nástroje, argumenty, jednořádkové shrnutí výsledku); plný výstup jde rozbalit u jednotlivé zprávy, nebo trvale zapnout v Nastavení → Obecné → „Zobrazovat podrobnosti nástrojů“.
+- **Kontrola běžící stránky modelem** (vestavěné nástroje `fetch_url`, `inspect_url`): model může otevřít běžící webovou aplikaci/stránku (včetně `http://localhost:…`) a skutečně ji zkontrolovat – stažený obsah/API odpovědi, nebo stránku vykreslenou v integrovaném prohlížeči se snímkem obrazovky, viditelným textem, odkazy a přetečením přes šířku okna, v libovolné velikosti okna (např. mobilní). Funguje i bez externího Chrome MCP; když se MCP prohlížeč nespustí, aplikace to ukáže varováním v chatu.
 - **Zápis souborů modelem** (vestavěné nástroje `write_file`, `read_file`, `list_directory`):
   model může připravit např. zadání pro agenta jako `ZADANI.md`. Ve výchozím režimu každé volání
   uživatel schvaluje v chatu s náhledem cesty i obsahu; zapisovat lze jen do domovského adresáře a `/tmp`.

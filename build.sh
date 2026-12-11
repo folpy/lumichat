@@ -29,7 +29,7 @@ swiftc -swift-version 5 -parse-as-library \
   -sdk "$SDK" \
   -O \
   -F "$SPARKLE_DIR" \
-  -framework Security -framework AppKit -framework Sparkle \
+  -framework Security -framework AppKit -framework WebKit -framework Sparkle \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   -o "$APP_BUNDLE/Contents/MacOS/Lumichat" \
   Sources/LumichatCore/*.swift Sources/Lumichat/*.swift

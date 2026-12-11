@@ -103,6 +103,9 @@ final class ChatViewModel {
     // Běhy tečou nezávisle per konverzace – každé vlákno má svůj task, chyby i čekající karty.
     var activeStreamingConversationIDs: Set<UUID> = []
     var errorMessages: [UUID: String] = [:]
+    /// Varování, že se MCP server nespustil – odděleně od errorMessages, aby nezablokovalo
+    /// odeslání další zprávy z fronty po dokončení běhu (to fronta pozná podle errorMessages).
+    var mcpWarnings: [UUID: String] = [:]
     var pendingApprovals: [UUID: PendingApproval] = [:]
     var pendingQuestions: [UUID: PendingQuestion] = [:]
     var queuedMessages: [UUID: [QueuedMessage]] = [:]
@@ -124,8 +127,13 @@ final class ChatViewModel {
     private let providerClient = OpenAICompatibleProvider()
     private let attachmentStore = AttachmentStore()
     let fileToolExecutor = FileToolExecutor()
+    let webFetchToolExecutor = WebFetchToolExecutor()
+    let webInspectToolExecutor = WebInspectToolExecutor()
 
-    var totalToolCount: Int { FileToolExecutor.toolCount + QuestionToolExecutor.toolCount + mcpToolCount }
+    var totalToolCount: Int {
+        FileToolExecutor.toolCount + QuestionToolExecutor.toolCount
+            + WebFetchToolExecutor.toolCount + 1 + mcpToolCount
+    }
     private var streamTasks: [UUID: Task<Void, Never>] = [:]
     private var activeRunTokens: [UUID: UUID] = [:]
     private var approvalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
@@ -322,6 +330,10 @@ final class ChatViewModel {
 
     func clearError(for conversationID: UUID) {
         errorMessages[conversationID] = nil
+    }
+
+    func clearMCPWarning(for conversationID: UUID) {
+        mcpWarnings[conversationID] = nil
     }
 
     /// Chyba pro právě otevřené vlákno (přílohy, schránka, export, načtení modelů…).
@@ -528,6 +540,7 @@ final class ChatViewModel {
             }
         }
         errorMessages[conversationID] = nil
+        mcpWarnings[conversationID] = nil
         conversations[index].messages.removeAll(where: Self.isEmptyPlaceholder)
         conversations[index].messages.append(StoredMessage(
             role: .user,
@@ -554,12 +567,21 @@ final class ChatViewModel {
             guard let self else { return nil }
             return await self.requestQuestion(request, conversationID: conversationID)
         }
-        var toolExecutors: [any ToolExecuting] = [fileToolExecutor, questionExecutor]
+        var toolExecutors: [any ToolExecuting] = [fileToolExecutor, questionExecutor, webFetchToolExecutor, webInspectToolExecutor]
         if let mcpRegistry {
             toolExecutors.append(mcpRegistry)
             // První běh MCP servery teprve spustí – po připojení rovnou obnov stav v Nastavení,
             // ať případná chyba připojení není schovaná (model by jinak jen řekl, že nástroje nemá).
-            Task { await self.testMCP() }
+            // Když server nenaběhl, chybu ukaž i přímo v chatu – dřív byla vidět jen v Nastavení
+            // a model mezitím tvrdil, že na běžící aplikaci nemá přístup.
+            Task { [weak self] in
+                guard let self else { return }
+                await self.testMCP()
+                let failed = self.mcpStatuses.filter { $0.error != nil && $0.tools.isEmpty }
+                if let first = failed.first {
+                    self.mcpWarnings[conversationID] = "MCP server „\(first.name)“ se nespustil: \(first.error ?? "") Zkus Nastavení → MCP nástroje → Testovat připojení, nebo napiš znovu – aplikace zkusí připojení sama zopakovat."
+                }
+            }
         }
         let tools: (any ToolExecuting)? = CompositeToolExecutor(executors: toolExecutors)
         let engine = ChatEngine(
@@ -719,7 +741,12 @@ final class ChatViewModel {
 
     private func buildAPIMessages(conversation: Conversation) -> [APIMessage] {
         var messages: [APIMessage] = []
-        let systemPrompt = settings.effectiveSystemPrompt
+        // Vestavěné možnosti (web/fetch/inspect) patří do systémového promptu vždy –
+        // bez této věty by model tvrdil, že na běžící aplikaci nemá přístup, i když nástroje má.
+        let systemPrompt = ([AgentCapabilities.systemPrompt, settings.effectiveSystemPrompt]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n"))
         if !systemPrompt.isEmpty {
             messages.append(APIMessage(role: .system, content: systemPrompt))
         }
@@ -1014,6 +1041,11 @@ final class ChatViewModel {
             || name == FileToolExecutor.listToolName
     }
 
+    /// Webové nástroje jen čtou (fetch/inspect stránky) – v režimu „Povolit soubory“ běží bez ptaní jako soubory.
+    private func isWebTool(_ name: String) -> Bool {
+        name == WebFetchToolExecutor.toolName || name == WebInspectToolExecutor.toolName
+    }
+
     /// Zda aktuální režim (a seznam „vždy povolit“) dovolí nástroj bez ptaní.
     private func autoAllows(_ call: ToolCall) -> Bool {
         // Otázka modelu je neškodná a uživatel na ni odpovídá přímo v její kartě – zvlášť neschvalovat.
@@ -1022,7 +1054,7 @@ final class ChatViewModel {
         case .all:
             return true
         case .files:
-            if isFileTool(call.name) { return true }
+            if isFileTool(call.name) || isWebTool(call.name) { return true }
         case .ask:
             break
         }

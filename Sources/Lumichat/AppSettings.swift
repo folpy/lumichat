@@ -13,14 +13,14 @@ enum ApprovalMode: String, CaseIterable {
     var label: String {
         switch self {
         case .ask: return "Ptát se"
-        case .files: return "Povolit soubory"
+        case .files: return "Povolit soubory a web"
         case .all: return "Povolit vše"
         }
     }
     var detail: String {
         switch self {
         case .ask: return "Ptát se před každým nástrojem"
-        case .files: return "Povolit soubory bez ptaní (MCP nástroje se ptají dál)"
+        case .files: return "Povolit soubory a web bez ptaní (MCP nástroje se ptají dál)"
         case .all: return "Povolit vše bez ptaní"
         }
     }
