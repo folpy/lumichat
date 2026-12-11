@@ -30,32 +30,7 @@ struct MarkdownTextView: View {
                 .padding(.top, level <= 2 ? 6 : 2)
                 .textSelection(.enabled)
         case .code(let language, let code):
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(language ?? "kód")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        let pasteboard = NSPasteboard.general
-                        pasteboard.clearContents()
-                        pasteboard.setString(code, forType: .string)
-                    } label: {
-                        Label("Kopírovat", systemImage: "doc.on.doc")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(code)
-                        .font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(10)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
+            CodeBlockView(language: language, code: code)
         case .listItem(let indent, let text):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("•").foregroundStyle(.secondary)
@@ -176,5 +151,45 @@ struct MarkdownTextView: View {
         }
         flushPlain()
         return result
+    }
+}
+
+/// Blok kódu s kopírováním – po kliknutí se na chvíli ukáže „Zkopírováno“ jako potvrzení.
+private struct CodeBlockView: View {
+    let language: String?
+    let code: String
+    @Environment(ChatViewModel.self) private var viewModel
+
+    private var copied: Bool { viewModel.copiedCode == code }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(language ?? "kód")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(code, forType: .string)
+                    viewModel.markCodeCopied(code)
+                } label: {
+                    Label(copied ? "Zkopírováno" : "Kopírovat", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption)
+                        .foregroundStyle(copied ? Color.green : Color.primary)
+                }
+                .buttonStyle(.borderless)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
     }
 }

@@ -1070,7 +1070,10 @@ struct MessageRowView: View {
 
 struct FilePreviewView: View {
     let preview: FilePreview
+    @Environment(ChatViewModel.self) private var viewModel
     @Environment(\.dismiss) private var dismiss
+
+    private var copied: Bool { viewModel.copiedCode == preview.content }
 
     private var isMarkdown: Bool {
         ["md", "markdown", "txt"].contains(preview.url.pathExtension.lowercased())
@@ -1088,10 +1091,14 @@ struct FilePreviewView: View {
                     .textSelection(.enabled)
                     .help(preview.url.path)
                 Spacer()
-                Button("Kopírovat") {
+                Button {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     pasteboard.setString(preview.content, forType: .string)
+                    viewModel.markCodeCopied(preview.content)
+                } label: {
+                    Label(copied ? "Zkopírováno" : "Kopírovat", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(copied ? Color.green : Color.primary)
                 }
                 .help("Zkopírovat obsah do schránky")
                 Button("Otevřít") {

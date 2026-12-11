@@ -94,6 +94,8 @@ final class ChatViewModel {
     var pendingApprovals: [UUID: PendingApproval] = [:]
     var pendingQuestions: [UUID: PendingQuestion] = [:]
     var filePreview: FilePreview?
+    var copiedCode: String?
+    private var copiedCodeToken: UUID?
     var finishedConversationIDs: Set<UUID> = []
     private(set) var mcpStatuses: [MCPServerStatus] = []
     var mcpToolCount: Int {
@@ -1009,6 +1011,17 @@ final class ChatViewModel {
 
     func toolName(for toolCallId: String) -> String {
         toolCall(for: toolCallId)?.name ?? "nástroj"
+    }
+
+    /// Označí blok kódu jako právě zkopírovaný (tlačítko na chvíli ukáže „Zkopírováno“).
+    func markCodeCopied(_ code: String) {
+        copiedCode = code
+        let token = UUID()
+        copiedCodeToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.copiedCodeToken == token else { return }
+            self.copiedCode = nil
+        }
     }
 
     // MARK: - Náhled souboru
