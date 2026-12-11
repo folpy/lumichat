@@ -942,7 +942,7 @@ final class ChatViewModel {
         }
     }
 
-    private func requestApproval(_ call: ToolCall, conversationID: UUID) async -> Bool {
+    func requestApproval(_ call: ToolCall, conversationID: UUID) async -> Bool {
         if autoAllows(call) { return true }
         return await withCheckedContinuation { continuation in
             approvalContinuations[conversationID] = continuation
@@ -962,7 +962,7 @@ final class ChatViewModel {
 
     // MARK: - Otázky modelu (ask_question)
 
-    private func requestQuestion(_ request: QuestionRequest, conversationID: UUID) async -> String? {
+    func requestQuestion(_ request: QuestionRequest, conversationID: UUID) async -> String? {
         await withCheckedContinuation { continuation in
             questionContinuations[conversationID] = continuation
             pendingQuestions[conversationID] = PendingQuestion(
