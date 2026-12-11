@@ -27,9 +27,6 @@ private struct GeneralSettingsTab: View {
     private var providerBinding: Binding<ProviderKind> {
         Binding(get: { settings.provider }, set: { settings.provider = $0 })
     }
-    private var systemPromptBinding: Binding<String> {
-        Binding(get: { settings.systemPrompt }, set: { settings.systemPrompt = $0 })
-    }
     private var temperatureEnabledBinding: Binding<Bool> {
         Binding(get: { settings.temperatureEnabled }, set: { settings.temperatureEnabled = $0 })
     }
@@ -119,11 +116,6 @@ private struct GeneralSettingsTab: View {
             }
 
             Section("Chování") {
-                LabeledContent("Systémový prompt") {
-                    TextEditor(text: systemPromptBinding)
-                        .frame(height: 96)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
-                }
                 Toggle("Zobrazovat podrobnosti nástrojů", isOn: showToolDetailsBinding)
                 Text("Když je vypnuto, u nástrojů se v chatu ukazují jen stručné kroky (název + krátké shrnutí). Plný výstup — např. obsah přečtených souborů — zůstává skrytý; jednotlivý výsledek lze rozbalit přímo v chatu.")
                     .font(.caption)

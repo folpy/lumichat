@@ -32,9 +32,6 @@ final class AppSettings {
     var provider: ProviderKind {
         didSet { defaults.set(provider.rawValue, forKey: Keys.provider) }
     }
-    var systemPrompt: String {
-        didSet { defaults.set(systemPrompt, forKey: Keys.systemPrompt) }
-    }
     var temperatureEnabled: Bool {
         didSet { defaults.set(temperatureEnabled, forKey: Keys.temperatureEnabled) }
     }
@@ -69,7 +66,6 @@ final class AppSettings {
 
     private enum Keys {
         static let provider = "settings.provider"
-        static let systemPrompt = "settings.systemPrompt"
         static let temperatureEnabled = "settings.temperatureEnabled"
         static let temperature = "settings.temperature"
         static let favorites = "settings.favoriteModels"
@@ -85,14 +81,13 @@ final class AppSettings {
         // Migrace nastavení ze staré domény (přejmenování cz.localaichat.app -> dev.lumichat.app).
         if defaults.string(forKey: Keys.provider) == nil,
            let legacy = UserDefaults(suiteName: "cz.localaichat.app") {
-            for key in [Keys.provider, Keys.systemPrompt, Keys.temperatureEnabled, Keys.temperature, Keys.favorites, Keys.alwaysAllowedTools, Keys.approvalMode, Keys.showToolDetails, Keys.agentRules, Keys.modelsByProvider] {
+            for key in [Keys.provider, Keys.temperatureEnabled, Keys.temperature, Keys.favorites, Keys.alwaysAllowedTools, Keys.approvalMode, Keys.showToolDetails, Keys.agentRules, Keys.modelsByProvider] {
                 if let value = legacy.object(forKey: key) {
                     defaults.set(value, forKey: key)
                 }
             }
         }
         provider = ProviderKind(rawValue: defaults.string(forKey: Keys.provider) ?? "") ?? .deepSeek
-        systemPrompt = defaults.string(forKey: Keys.systemPrompt) ?? ""
         temperatureEnabled = defaults.bool(forKey: Keys.temperatureEnabled)
         temperature = defaults.object(forKey: Keys.temperature) as? Double ?? 0.7
         favoriteModels = Set(defaults.stringArray(forKey: Keys.favorites) ?? [])
@@ -137,9 +132,9 @@ final class AppSettings {
 
     var effectiveTemperature: Double? { temperatureEnabled ? temperature : nil }
 
-    /// Systémový prompt pro nové běhy: volný základ + zapnutá pravidla ze seznamu.
+    /// Systémový prompt pro nové běhy: pouze zapnutá pravidla ze seznamu.
     var effectiveSystemPrompt: String {
-        SystemPromptComposer.compose(base: systemPrompt, rules: agentRules)
+        SystemPromptComposer.compose(base: "", rules: agentRules)
     }
 }
 
