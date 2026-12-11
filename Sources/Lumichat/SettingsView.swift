@@ -235,20 +235,33 @@ private struct RulesSettingsPage: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                if settings.agentRules.isEmpty {
-                    Text("Zatím žádná pravidla. Přidej první instrukci níže — bude platit pro všechny konverzace.")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Pravidla pro agenty")
+                        .font(.title3.weight(.semibold))
+                    Text("Instrukce, které aplikace přiloží ke každé konverzaci. Můžeš jich mít libovolné množství — každé pravidlo jde zvlášť zapnout, vypnout, upravit nebo smazat.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
+
+                if settings.agentRules.isEmpty {
+                    Text("Zatím žádná pravidla. Přidej první instrukci níže.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                }
+
                 ForEach(settings.agentRules) { rule in
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         Toggle("", isOn: ruleEnabledBinding(for: rule.id))
                             .labelsHidden()
                             .help(rule.isEnabled ? "Pravidlo je zapnuté" : "Pravidlo je vypnuté")
-                        TextField("Pravidlo", text: ruleTextBinding(for: rule.id))
+                        TextField("Pravidlo", text: ruleTextBinding(for: rule.id), axis: .vertical)
                             .textFieldStyle(.roundedBorder)
+                            .lineLimit(1...4)
                         Button(role: .destructive) {
                             settings.agentRules.removeAll { $0.id == rule.id }
                         } label: {
@@ -258,21 +271,31 @@ private struct RulesSettingsPage: View {
                         .help("Smazat pravidlo")
                         .accessibilityLabel("Smazat pravidlo")
                     }
+                    .padding(8)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                 }
-                HStack(spacing: 8) {
-                    TextField("Nová instrukce… (např. Piš stručně a srozumitelně)", text: newRuleBinding)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { addRule() }
-                    Button("Přidat") { addRule() }
-                        .disabled(viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Nová instrukce")
+                        .font(.callout.weight(.semibold))
+                    HStack(spacing: 8) {
+                        TextField("např. Piš stručně, srozumitelně a netechnicky", text: newRuleBinding, axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                            .lineLimit(1...4)
+                            .onSubmit { addRule() }
+                        Button("Přidat") { addRule() }
+                            .disabled(viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Text("Zapnutá pravidla se posílají modelu na začátku každé konverzace. Změna platí od další zprávy.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-            } header: {
-                Text("Pravidla pro agenty")
-            } footer: {
-                Text("Zapnutá pravidla se posílají modelu na začátku každé konverzace. Můžeš je kdykoli upravit, vypnout nebo smazat — změna platí od další zprávy.")
+                .padding(12)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
             }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .formStyle(.grouped)
     }
 }
 
