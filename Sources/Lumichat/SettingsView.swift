@@ -205,6 +205,18 @@ private struct ProviderSettingsPage: View {
 
 // MARK: - Pravidla pro agenty
 
+private extension View {
+    /// Víceřádkové pole pravidla s vnitřním odsazením textu od okrajů rámečku.
+    func ruleTextEditor(height: CGFloat) -> some View {
+        font(.callout)
+            .frame(height: height)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+    }
+}
+
 private struct RulesSettingsPage: View {
     @Environment(ChatViewModel.self) private var viewModel
     @Environment(AppSettings.self) private var settings
@@ -260,9 +272,7 @@ private struct RulesSettingsPage: View {
                             .labelsHidden()
                             .help(rule.isEnabled ? "Pravidlo je zapnuté" : "Pravidlo je vypnuté")
                         TextEditor(text: ruleTextBinding(for: rule.id))
-                            .font(.callout)
-                            .frame(height: 64)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                            .ruleTextEditor(height: 52)
                             .accessibilityLabel("Pravidlo")
                         Button(role: .destructive) {
                             settings.agentRules.removeAll { $0.id == rule.id }
@@ -283,11 +293,9 @@ private struct RulesSettingsPage: View {
                     Text("Například: Piš stručně, srozumitelně a netechnicky. Když něco vysvětluješ, řekni hlavně, co to znamená pro mě.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .trailing, spacing: 8) {
                         TextEditor(text: newRuleBinding)
-                            .font(.callout)
-                            .frame(height: 76)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                            .ruleTextEditor(height: 64)
                             .accessibilityLabel("Nová instrukce")
                         Button("Přidat") { addRule() }
                             .disabled(viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
