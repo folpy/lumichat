@@ -35,6 +35,11 @@ SPARKLE_DIR="build/Sparkle-2.10.1"
 GENERATE_APPCAST="$SPARKLE_DIR/bin/generate_appcast"
 DOWNLOAD_PREFIX="${LUMICHAT_DOWNLOAD_URL_PREFIX:-https://github.com/folpy/lumichat/releases/download/v$VERSION/}"
 
+# Feed necháváme obsahovat jen nejnovější verzi (Sparkle aktualizuje vždy na poslední item) –
+# jinak by generate_appcast přepsal adresy starých zipů na novou release URL.
+find "$RELEASES_DIR" -maxdepth 1 -type f ! -name "$ZIP_NAME" -delete
+rm -rf "$RELEASES_DIR/old_updates" "$RELEASES_DIR/appcast.xml"
+
 echo "==> Generuji appcast (podepisuji EdDSA klíčem)…"
 if [[ -f ".sparkle/ed25519-private-key" ]]; then
     "$GENERATE_APPCAST" --ed-key-file .sparkle/ed25519-private-key \
