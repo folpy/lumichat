@@ -28,7 +28,7 @@ public struct ChatEngine: Sendable {
         streamer: any CompletionStreaming,
         tools: (any ToolExecuting)? = nil,
         approval: @escaping @Sendable (ToolCall) async -> Bool = { _ in true },
-        maxToolIterations: Int = 10
+        maxToolIterations: Int = 30
     ) {
         self.streamer = streamer
         self.tools = tools
@@ -94,7 +94,7 @@ public struct ChatEngine: Sendable {
                             throw ProviderError.streamError("Model požaduje nástroje, ale nejsou nakonfigurované žádné MCP servery.")
                         }
                         if iteration > maxToolIterations {
-                            throw ProviderError.streamError("Překročen maximální počet volání nástrojů (\(maxToolIterations)).")
+                            throw ProviderError.streamError("Agent udělal za sebou už moc kroků (\(maxToolIterations)) a zastavil se, ať se nezacyklí. Napiš „pokračuj“ a bude pokračovat tam, kde skončil.")
                         }
 
                         for call in toolCalls {
