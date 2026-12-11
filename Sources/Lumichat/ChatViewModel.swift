@@ -84,6 +84,7 @@ final class ChatViewModel {
     var hoveredConversationID: UUID?
     private var generatingTitleIDs: Set<UUID> = []
     var chatIsNearBottom: Bool = true
+    var chatIsNearTop: Bool = true
     var chatTopMinY: CGFloat = 0
     var chatContentHeight: CGFloat = 0
     var chatViewportHeight: CGFloat = 0
@@ -197,6 +198,8 @@ final class ChatViewModel {
         let maxOffset = max(0, chatContentHeight - chatViewportHeight)
         let nearBottom = (-chatTopMinY) >= maxOffset - 140
         if nearBottom != chatIsNearBottom { chatIsNearBottom = nearBottom }
+        let nearTop = (-chatTopMinY) <= 140
+        if nearTop != chatIsNearTop { chatIsNearTop = nearTop }
     }
 
     func recentModels(for provider: ProviderKind) -> [AIModel] {

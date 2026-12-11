@@ -395,7 +395,6 @@ struct ChatView: View {
                         )
                     }
                     .coordinateSpace(name: "chatScroll")
-                    .scrollIndicators(.hidden)
                     .onPreferenceChange(ChatScrollMetricsKey.self) { metrics in
                         if metrics.top != viewModel.chatTopMinY {
                             viewModel.chatTopMinY = metrics.top
@@ -422,20 +421,39 @@ struct ChatView: View {
                         scrollToLast(proxy, animated: false)
                     }
 
-                    if viewModel.isStreaming(conversation.id) && !viewModel.chatIsNearBottom && !conversation.messages.isEmpty {
-                        Button {
-                            viewModel.chatIsNearBottom = true
-                            scrollToLast(proxy, animated: false)
-                        } label: {
-                            Label("Dole", systemImage: "arrow.down")
+                    VStack(spacing: 8) {
+                        if !viewModel.chatIsNearTop && !conversation.messages.isEmpty {
+                            Button {
+                                scrollToTop(proxy)
+                            } label: {
+                                Label("Začátek", systemImage: "arrow.up")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Skočit na první zprávu")
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .padding(16)
-                        .help("Skočit na poslední zprávu")
+                        if !viewModel.chatIsNearBottom && !conversation.messages.isEmpty {
+                            Button {
+                                viewModel.chatIsNearBottom = true
+                                scrollToLast(proxy, animated: false)
+                            } label: {
+                                Label("Konec", systemImage: "arrow.down")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Skočit na poslední zprávu")
+                        }
                     }
+                    .padding(16)
                 }
             }
+        }
+    }
+
+    private func scrollToTop(_ proxy: ScrollViewProxy) {
+        guard let first = conversation.messages.first else { return }
+        withAnimation(.easeOut(duration: 0.2)) {
+            proxy.scrollTo(first.id, anchor: .top)
         }
     }
 
