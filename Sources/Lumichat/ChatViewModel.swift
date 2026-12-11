@@ -78,6 +78,9 @@ final class ChatViewModel {
     var draft: String = ""
     var composerTextWidth: CGFloat = 0
     var composerAttachments: [PendingAttachment] = []
+    // Rozepsané zprávy a přílohy se drží zvlášť pro každé vlákno (obnoví se při přepnutí zpět).
+    var draftsByConversation: [UUID: String] = [:]
+    var attachmentsByConversation: [UUID: [PendingAttachment]] = [:]
     var isDropTargeted: Bool = false
     var showChatModelPicker: Bool = false
     var showSettingsModelPicker: Bool = false
@@ -245,11 +248,22 @@ final class ChatViewModel {
         )
     }
 
+    /// Přepnutí výběru vždy ukládá rozepsanou zprávu/přílohy starého vlákna a obnoví
+    /// to, co patří do nového – draft nikdy nepřeteče do jiné konverzace.
+    private func switchSelectedConversation(to newID: UUID?) {
+        if let oldID = selectedID {
+            draftsByConversation[oldID] = draft
+            attachmentsByConversation[oldID] = composerAttachments
+        }
+        selectedID = newID
+        draft = newID.flatMap { draftsByConversation[$0] } ?? ""
+        composerAttachments = newID.flatMap { attachmentsByConversation[$0] } ?? []
+    }
+
     func createConversation() {
         let conversation = makeConversation()
         conversations.insert(conversation, at: 0)
-        selectedID = conversation.id
-        draft = ""
+        switchSelectedConversation(to: conversation.id)
         save()
     }
 
@@ -261,7 +275,7 @@ final class ChatViewModel {
         conversations[index].archivedAt = Date()
         conversations[index].touch()
         if selectedID == id {
-            selectedID = activeConversations.first?.id
+            switchSelectedConversation(to: activeConversations.first?.id)
         }
         save()
     }
@@ -272,7 +286,7 @@ final class ChatViewModel {
         conversations[index].touch()
         save()
         sidebarShowsArchive = false
-        selectedID = id
+        switchSelectedConversation(to: id)
     }
 
     func deleteConversation(id: UUID) {
@@ -282,15 +296,17 @@ final class ChatViewModel {
         errorMessages[id] = nil
         conversations.removeAll { $0.id == id }
         if selectedID == id {
-            selectedID = conversations.first?.id
+            switchSelectedConversation(to: conversations.first?.id)
         }
+        draftsByConversation[id] = nil
+        attachmentsByConversation[id] = nil
         save()
     }
 
     func selectConversation(id: UUID) {
         guard selectedID != id else { return }
         // Přepnutí vlákna běhy nezastavuje – pokračují na pozadí dál.
-        selectedID = id
+        switchSelectedConversation(to: id)
         finishedConversationIDs.remove(id)
     }
 
