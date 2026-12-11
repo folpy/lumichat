@@ -58,6 +58,9 @@ private enum WebPageInspector {
             backing: .buffered,
             defer: false
         )
+        // Okno drží Swift (let) – close() ho nesmí uvolnit taky, jinak ho scope exit
+        // uvolní podruhé a poškodí haldu (EXC_BAD_ACCESS při další kontrole stránky).
+        window.isReleasedWhenClosed = false
         window.contentView = webView
         window.isOpaque = false
         window.alphaValue = 0.01
