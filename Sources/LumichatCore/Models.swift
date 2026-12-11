@@ -149,6 +149,9 @@ public struct Conversation: Codable, Equatable, Sendable, Identifiable {
     public var title: String
     /// true = uživatel název ručně přejmenoval; automatické pojmenování už ho nepřepíše.
     public var titleEdited: Bool = false
+    /// true = název už vygeneroval model; nepokoušet se znovu (starší konverzace mají false
+    /// a název se jim doplní při příštím úspěšném běhu).
+    public var titleGenerated: Bool = false
     /// Datum archivace; nil = aktivní konverzace (v hlavním seznamu sidebaru).
     public var archivedAt: Date?
     public var provider: ProviderKind
@@ -161,6 +164,7 @@ public struct Conversation: Codable, Equatable, Sendable, Identifiable {
         id: UUID = UUID(),
         title: String = "Nová konverzace",
         titleEdited: Bool = false,
+        titleGenerated: Bool = false,
         archivedAt: Date?? = nil,
         provider: ProviderKind,
         model: String,
@@ -171,6 +175,7 @@ public struct Conversation: Codable, Equatable, Sendable, Identifiable {
         self.id = id
         self.title = title
         self.titleEdited = titleEdited
+        self.titleGenerated = titleGenerated
         self.archivedAt = archivedAt ?? nil
         self.provider = provider
         self.model = model
@@ -179,9 +184,9 @@ public struct Conversation: Codable, Equatable, Sendable, Identifiable {
         self.messages = messages
     }
 
-    // Vlastní Codable kvůli zpětné kompatibilitě: starší JSONy nemají titleEdited.
+    // Vlastní Codable kvůli zpětné kompatibilitě: starší JSONy nemají titleEdited/titleGenerated.
     enum CodingKeys: String, CodingKey {
-        case id, title, titleEdited, archivedAt, provider, model, createdAt, updatedAt, messages
+        case id, title, titleEdited, titleGenerated, archivedAt, provider, model, createdAt, updatedAt, messages
     }
 
     public init(from decoder: Decoder) throws {
@@ -189,6 +194,7 @@ public struct Conversation: Codable, Equatable, Sendable, Identifiable {
         id = try container.decode(UUID.self, forKey: .id)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? "Nová konverzace"
         titleEdited = try container.decodeIfPresent(Bool.self, forKey: .titleEdited) ?? false
+        titleGenerated = try container.decodeIfPresent(Bool.self, forKey: .titleGenerated) ?? false
         archivedAt = try container.decodeIfPresent(Date.self, forKey: .archivedAt)
         provider = try container.decode(ProviderKind.self, forKey: .provider)
         model = try container.decode(String.self, forKey: .model)
@@ -202,6 +208,7 @@ public struct Conversation: Codable, Equatable, Sendable, Identifiable {
         try container.encode(id, forKey: .id)
         try container.encode(title, forKey: .title)
         try container.encode(titleEdited, forKey: .titleEdited)
+        try container.encode(titleGenerated, forKey: .titleGenerated)
         try container.encodeIfPresent(archivedAt, forKey: .archivedAt)
         try container.encode(provider, forKey: .provider)
         try container.encode(model, forKey: .model)

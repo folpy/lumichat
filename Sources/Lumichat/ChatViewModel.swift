@@ -82,7 +82,7 @@ final class ChatViewModel {
     var sidebarShowsArchive: Bool = false
     var selectedSettingsSection: SettingsSection = .provider
     var hoveredConversationID: UUID?
-    private var isGeneratingTitle: Bool = false
+    private var generatingTitleIDs: Set<UUID> = []
     var chatIsNearBottom: Bool = true
     var chatTopMinY: CGFloat = 0
     var chatContentHeight: CGFloat = 0
@@ -864,23 +864,24 @@ final class ChatViewModel {
         renamingConversationID = nil
     }
 
-    /// Po první dokončené odpovědi nechá model vymyslet krátký název podle obsahu.
-    /// Při jakékoli chybě potichu nechá název odvozený z první zprávy.
+    /// Po prvním úspěšném běhu nechá model vymyslet krátký název podle obsahu.
+    /// Při jakékoli chybě potichu nechá název odvozený z první zprávy a zkusí to znovu
+    /// při příštím úspěšném běhu. Ručně přejmenované ani už vygenerované názvy nepřepisuje.
     private func maybeGenerateTitle(conversationID: UUID) {
-        guard !isGeneratingTitle,
+        guard !generatingTitleIDs.contains(conversationID),
               let conversation = conversations.first(where: { $0.id == conversationID }),
               !conversation.titleEdited,
+              !conversation.titleGenerated,
               let firstUser = conversation.messages.first(where: { $0.role == .user })?.content,
               let firstAssistant = conversation.messages.first(where: { $0.role == .assistant && !$0.content.isEmpty })?.content,
-              conversation.messages.filter({ $0.role == .assistant && !$0.content.isEmpty }).count == 1,
               let apiKey = apiKey(for: conversation.provider), !apiKey.isEmpty else { return }
-        isGeneratingTitle = true
+        generatingTitleIDs.insert(conversationID)
         let provider = conversation.provider
         let model = conversation.model
         let messages = TitleGenerator.requestMessages(firstUser: firstUser, firstAssistant: firstAssistant)
         Task { [weak self] in
             guard let self else { return }
-            defer { self.isGeneratingTitle = false }
+            defer { self.generatingTitleIDs.remove(conversationID) }
             do {
                 var raw = ""
                 let request = ChatCompletionRequest(model: model, messages: messages, stream: true, temperature: 0.2)
@@ -892,6 +893,7 @@ final class ChatViewModel {
                       let index = self.conversations.firstIndex(where: { $0.id == conversationID }),
                       !self.conversations[index].titleEdited else { return }
                 self.conversations[index].title = title
+                self.conversations[index].titleGenerated = true
                 self.conversations[index].touch()
                 self.save()
             } catch {

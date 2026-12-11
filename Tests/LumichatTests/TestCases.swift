@@ -631,6 +631,7 @@ public enum TestCases {
         let old = try? decoder.decode(Conversation.self, from: Data(legacy.utf8))
         checker.expectEqual(old?.title, "Stará", "legacy konverzace se načte")
         checker.expectEqual(old?.titleEdited, false, "legacy titleEdited default false")
+        checker.expectEqual(old?.titleGenerated, false, "legacy titleGenerated default false (název se doplní dodatečně)")
         return TestResult(name: "Automatické názvy (čištění + legacy kompatibilita)", failures: checker.failures)
     }
     static func testSidebarGrouping() -> TestResult {
