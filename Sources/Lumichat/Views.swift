@@ -760,6 +760,41 @@ struct ChatView: View {
                 .frame(height: 66)
             }
 
+            if let queued = viewModel.queuedMessages[conversation.id], !queued.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(queued) { message in
+                        HStack(spacing: 8) {
+                            Image(systemName: "clock")
+                                .foregroundStyle(.secondary)
+                                .font(.caption)
+                            Text(message.text.isEmpty
+                                 ? "Příloha (\(message.attachments.count))"
+                                 : message.text)
+                                .font(.callout)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 8)
+                            Button {
+                                viewModel.removeQueuedMessage(conversationID: conversation.id, id: message.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Odebrat z fronty")
+                            .accessibilityLabel("Odebrat z fronty")
+                        }
+                        .padding(8)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    Text("Čeká ve frontě – odešle se po dokončení právě běžícího běhu.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             VStack(spacing: 6) {
                 HStack(spacing: 8) {
                     Menu {
@@ -883,7 +918,9 @@ struct ChatView: View {
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.10)))
             .shadow(color: Color.black.opacity(0.07), radius: 10, y: 3)
 
-            Text("Enter odešle · Shift+Enter přidá nový řádek · Cmd+V vloží obrázek")
+            Text(viewModel.isStreaming(conversation.id)
+                 ? "Agent právě pracuje · Enter přidá zprávu do fronty · červené tlačítko běh zastaví"
+                 : "Enter odešle · Shift+Enter přidá nový řádek · Cmd+V vloží obrázek")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

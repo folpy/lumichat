@@ -17,6 +17,13 @@ struct PendingAttachment: Identifiable {
     var isImage: Bool { imageData != nil }
 }
 
+/// Zpráva napsaná během běžícího běhu – čeká ve frontě a odešle se po jeho dokončení.
+struct QueuedMessage: Identifiable {
+    let id = UUID()
+    var text: String
+    var attachments: [PendingAttachment]
+}
+
 struct PendingApproval: Identifiable {
     let id = UUID()
     let conversationID: UUID
@@ -93,6 +100,7 @@ final class ChatViewModel {
     var errorMessages: [UUID: String] = [:]
     var pendingApprovals: [UUID: PendingApproval] = [:]
     var pendingQuestions: [UUID: PendingQuestion] = [:]
+    var queuedMessages: [UUID: [QueuedMessage]] = [:]
     var filePreview: FilePreview?
     var copiedCode: String?
     private var copiedCodeToken: UUID?
@@ -247,6 +255,7 @@ final class ChatViewModel {
 
     func archiveConversation(id: UUID) {
         stopStreaming(conversationID: id)
+        queuedMessages[id] = nil
         finishedConversationIDs.remove(id)
         guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         conversations[index].archivedAt = Date()
@@ -268,6 +277,7 @@ final class ChatViewModel {
 
     func deleteConversation(id: UUID) {
         stopStreaming(conversationID: id)
+        queuedMessages[id] = nil
         finishedConversationIDs.remove(id)
         errorMessages[id] = nil
         conversations.removeAll { $0.id == id }
@@ -414,30 +424,73 @@ final class ChatViewModel {
 
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !composerAttachments.isEmpty else { return }
+        let hasComposerContent = !text.isEmpty || !composerAttachments.isEmpty
         guard let conversationID = selectedID,
-              let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
-        // Jen vlákno samotné nesmí mít rozběhnutý běh – ostatní vlákna můžou běžet dál.
-        guard !activeStreamingConversationIDs.contains(conversationID) else { return }
+              conversations.contains(where: { $0.id == conversationID }) else { return }
+
+        // Běh právě běží -> zpráva jde do fronty a odešle se sama po jeho dokončení.
+        if activeStreamingConversationIDs.contains(conversationID) {
+            guard hasComposerContent else { return }
+            queuedMessages[conversationID, default: []].append(
+                QueuedMessage(text: text, attachments: composerAttachments)
+            )
+            draft = ""
+            composerAttachments = []
+            return
+        }
+
+        if hasComposerContent {
+            if beginRun(conversationID: conversationID, text: text, attachments: composerAttachments) {
+                draft = ""
+                composerAttachments = []
+            }
+            return
+        }
+
+        // Prázdný composer, ale ve frontě něco čeká (např. po zastavení předchozího běhu).
+        if let next = popQueuedMessage(conversationID: conversationID),
+           !beginRun(conversationID: conversationID, text: next.text, attachments: next.attachments) {
+            queuedMessages[conversationID, default: []].insert(next, at: 0)
+        }
+    }
+
+    private func popQueuedMessage(conversationID: UUID) -> QueuedMessage? {
+        guard var queue = queuedMessages[conversationID], !queue.isEmpty else { return nil }
+        let first = queue.removeFirst()
+        queuedMessages[conversationID] = queue.isEmpty ? nil : queue
+        return first
+    }
+
+    func removeQueuedMessage(conversationID: UUID, id: UUID) {
+        queuedMessages[conversationID]?.removeAll { $0.id == id }
+        if queuedMessages[conversationID]?.isEmpty == true {
+            queuedMessages[conversationID] = nil
+        }
+    }
+
+    @discardableResult
+    private func beginRun(conversationID: UUID, text: String, attachments: [PendingAttachment]) -> Bool {
+        guard let index = conversations.firstIndex(where: { $0.id == conversationID }),
+              !activeStreamingConversationIDs.contains(conversationID) else { return false }
         let provider = conversations[index].provider
         let model = conversations[index].model
 
         // DeepSeek chat model obrázky nepřijímá – rovnou to řekni, ať nevznikne chyba až na serveru.
-        if provider == .deepSeek, composerAttachments.contains(where: { $0.isImage }) {
+        if provider == .deepSeek, attachments.contains(where: { $0.isImage }) {
             errorMessages[conversationID] = "DeepSeek zatím nepřijímá obrázky. Přepni na OpenRouter s vision modelem, nebo obrázek odeber (křížek na miniatuře)."
-            return
+            return false
         }
 
         guard let apiKey = apiKey(for: provider), !apiKey.isEmpty else {
             errorMessages[conversationID] = ProviderError.missingAPIKey(provider).localizedDescription
             openSettings()
-            return
+            return false
         }
 
         // Přílohy: obrázky uložíme na disk, textové soubory přilepíme do obsahu zprávy.
         var fullText = text
         var storedAttachments: [StoredAttachment] = []
-        for attachment in composerAttachments {
+        for attachment in attachments {
             if let data = attachment.imageData {
                 let ext = attachment.mimeType == "image/jpeg" ? "jpg" : attachment.mimeType == "image/png" ? "png" : "img"
                 if let relative = try? attachmentStore.save(data: data, extension: ext) {
@@ -456,9 +509,6 @@ final class ChatViewModel {
                 fullText += "\n\n--- Příloha: \(attachment.originalName) ---\n\(attachmentText)"
             }
         }
-        composerAttachments = []
-
-        draft = ""
         errorMessages[conversationID] = nil
         conversations[index].messages.removeAll(where: Self.isEmptyPlaceholder)
         conversations[index].messages.append(StoredMessage(
@@ -605,9 +655,15 @@ final class ChatViewModel {
                 let finishedTitle = self.conversations.first(where: { $0.id == conversationID })?.title ?? "konverzace"
                 self.notifyConversationFinished(title: finishedTitle)
                 self.maybeGenerateTitle(conversationID: conversationID)
+                // Další zpráva z fronty se odešle sama hned po dokončení tohoto běhu.
+                if let next = self.popQueuedMessage(conversationID: conversationID),
+                   !self.beginRun(conversationID: conversationID, text: next.text, attachments: next.attachments) {
+                    self.queuedMessages[conversationID, default: []].insert(next, at: 0)
+                }
             }
         }
         streamTasks[conversationID] = task
+        return true
     }
 
     func stopStreaming(conversationID: UUID) {
