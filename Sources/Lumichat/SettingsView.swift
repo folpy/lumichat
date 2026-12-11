@@ -3,62 +3,78 @@ import SwiftUI
 import LumichatCore
 #endif
 
-struct SettingsView: View {
-    @Environment(ChatViewModel.self) private var viewModel
-    @Environment(AppSettings.self) private var settings
+/// Oddíly nastavení v bočním seznamu.
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case provider
+    case rules
+    case behavior
+    case mcp
 
-    var body: some View {
-        TabView {
-            GeneralSettingsTab()
-                .tabItem { Label("Obecné", systemImage: "gearshape") }
-            MCPTab()
-                .tabItem { Label("MCP nástroje", systemImage: "hammer") }
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .provider: return "Poskytovatel a model"
+        case .rules: return "Pravidla pro agenty"
+        case .behavior: return "Chování chatu"
+        case .mcp: return "MCP nástroje"
         }
-        .frame(width: 600, height: 460)
+    }
+
+    var icon: String {
+        switch self {
+        case .provider: return "network"
+        case .rules: return "list.bullet.clipboard"
+        case .behavior: return "slider.horizontal.3"
+        case .mcp: return "hammer"
+        }
     }
 }
 
-// MARK: - Obecné
+struct SettingsView: View {
+    @Environment(ChatViewModel.self) private var viewModel
 
-private struct GeneralSettingsTab: View {
+    private var sectionBinding: Binding<SettingsSection> {
+        Binding(
+            get: { viewModel.selectedSettingsSection },
+            set: { viewModel.selectedSettingsSection = $0 }
+        )
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: sectionBinding) {
+                ForEach(SettingsSection.allCases) { section in
+                    Label(section.title, systemImage: section.icon)
+                        .tag(section)
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 240)
+        } detail: {
+            switch viewModel.selectedSettingsSection {
+            case .provider:
+                ProviderSettingsPage()
+            case .rules:
+                RulesSettingsPage()
+            case .behavior:
+                BehaviorSettingsPage()
+            case .mcp:
+                MCPTab()
+            }
+        }
+        .frame(width: 740, height: 540)
+    }
+}
+
+// MARK: - Poskytovatel a model
+
+private struct ProviderSettingsPage: View {
     @Environment(ChatViewModel.self) private var viewModel
     @Environment(AppSettings.self) private var settings
 
     private var providerBinding: Binding<ProviderKind> {
         Binding(get: { settings.provider }, set: { settings.provider = $0 })
-    }
-    private var temperatureEnabledBinding: Binding<Bool> {
-        Binding(get: { settings.temperatureEnabled }, set: { settings.temperatureEnabled = $0 })
-    }
-    private var temperatureBinding: Binding<Double> {
-        Binding(get: { settings.temperature }, set: { settings.temperature = $0 })
-    }
-    private var showToolDetailsBinding: Binding<Bool> {
-        Binding(get: { settings.showToolDetails }, set: { settings.showToolDetails = $0 })
-    }
-    private var newRuleBinding: Binding<String> {
-        Binding(get: { viewModel.newRuleDraft }, set: { viewModel.newRuleDraft = $0 })
-    }
-
-    private func ruleTextBinding(for id: UUID) -> Binding<String> {
-        Binding(
-            get: { settings.agentRules.first(where: { $0.id == id })?.text ?? "" },
-            set: { if let index = settings.agentRules.firstIndex(where: { $0.id == id }) { settings.agentRules[index].text = $0 } }
-        )
-    }
-
-    private func ruleEnabledBinding(for id: UUID) -> Binding<Bool> {
-        Binding(
-            get: { settings.agentRules.first(where: { $0.id == id })?.isEnabled ?? false },
-            set: { if let index = settings.agentRules.firstIndex(where: { $0.id == id }) { settings.agentRules[index].isEnabled = $0 } }
-        )
-    }
-
-    private func addRule() {
-        let text = viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        settings.agentRules.append(AgentRule(text: text))
-        viewModel.newRuleDraft = ""
     }
     private var apiKeyBinding: Binding<String> {
         Binding(get: { viewModel.apiKeyDraft }, set: { viewModel.apiKeyDraft = $0 })
@@ -67,22 +83,20 @@ private struct GeneralSettingsTab: View {
         Binding(get: { viewModel.showSettingsModelPicker }, set: { viewModel.showSettingsModelPicker = $0 })
     }
 
-    private var modelBinding: Binding<String> {
-        Binding(
-            get: { settings.model(for: settings.provider) },
-            set: { settings.setModel($0, for: settings.provider) }
-        )
-    }
-
     var body: some View {
         Form {
             Section("Poskytovatel") {
-                Picker("Výchozí poskytovatel", selection: providerBinding) {
-                    ForEach(ProviderKind.allCases, id: \.rawValue) { provider in
-                        Text(provider.displayName).tag(provider)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Výchozí poskytovatel")
+                        .font(.callout.weight(.medium))
+                    Picker("", selection: providerBinding) {
+                        ForEach(ProviderKind.allCases, id: \.rawValue) { provider in
+                            Text(provider.displayName).tag(provider)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
                 .onChange(of: settings.provider) { _, newProvider in
                     if newProvider == .openRouter && viewModel.openRouterModelsCache.isEmpty {
                         viewModel.loadOpenRouterModels()
@@ -90,80 +104,36 @@ private struct GeneralSettingsTab: View {
                     viewModel.apiKeyDraft = ""
                 }
 
-                HStack {
-                    SecureField("API klíč (\(settings.provider.displayName))", text: apiKeyBinding)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { saveKey() }
-                    Button("Uložit") { saveKey() }
-                    if viewModel.apiKey(for: settings.provider) != nil {
-                        Button("Smazat", role: .destructive) {
-                            viewModel.deleteAPIKey(for: settings.provider)
-                            viewModel.apiKeyDraft = ""
-                        }
-                    }
-                }
-                if viewModel.apiKey(for: settings.provider) != nil {
-                    Label(viewModel.apiKeySavedConfirmation ? "Právě uloženo do Keychain." : "API klíč je uložený v Keychain.", systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                } else {
-                    Text("Klíč se ukládá do Keychain, nikdy do souboru ani do nastavení aplikace.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                modelRow
-            }
-
-            Section("Chování") {
-                Toggle("Zobrazovat podrobnosti nástrojů", isOn: showToolDetailsBinding)
-                Text("Když je vypnuto, u nástrojů se v chatu ukazují jen stručné kroky (název + krátké shrnutí). Plný výstup — např. obsah přečtených souborů — zůstává skrytý; jednotlivý výsledek lze rozbalit přímo v chatu.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Toggle("Vlastní teplota", isOn: temperatureEnabledBinding)
-                if settings.temperatureEnabled {
-                    HStack {
-                        Slider(value: temperatureBinding, in: 0...2, step: 0.1)
-                        Text(settings.temperature, format: .number.precision(.fractionLength(1)))
-                            .frame(width: 32)
-                            .monospacedDigit()
-                    }
-                }
-            }
-
-            Section("Pravidla pro agenty") {
-                if settings.agentRules.isEmpty {
-                    Text("Zatím žádná pravidla. Přidej první instrukci níže — bude platit pro všechny konverzace.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(settings.agentRules) { rule in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("API klíč (\(settings.provider.displayName))")
+                        .font(.callout.weight(.medium))
                     HStack(spacing: 8) {
-                        Toggle("", isOn: ruleEnabledBinding(for: rule.id))
-                            .labelsHidden()
-                            .help(rule.isEnabled ? "Pravidlo je zapnuté" : "Pravidlo je vypnuté")
-                        TextField("Pravidlo", text: ruleTextBinding(for: rule.id))
+                        SecureField("Vložte klíč", text: apiKeyBinding)
                             .textFieldStyle(.roundedBorder)
-                        Button(role: .destructive) {
-                            settings.agentRules.removeAll { $0.id == rule.id }
-                        } label: {
-                            Image(systemName: "trash")
+                            .onSubmit { saveKey() }
+                        Button("Uložit") { saveKey() }
+                            .disabled(viewModel.apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                        if viewModel.apiKey(for: settings.provider) != nil {
+                            Button("Smazat", role: .destructive) {
+                                viewModel.deleteAPIKey(for: settings.provider)
+                                viewModel.apiKeyDraft = ""
+                            }
                         }
-                        .buttonStyle(.borderless)
-                        .help("Smazat pravidlo")
-                        .accessibilityLabel("Smazat pravidlo")
+                    }
+                    if viewModel.apiKey(for: settings.provider) != nil {
+                        Label(viewModel.apiKeySavedConfirmation ? "Právě uloženo." : "Klíč je uložený.", systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("Klíč se ukládá bezpečně do systému (Keychain), nikdy do souboru.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                HStack(spacing: 8) {
-                    TextField("Nová instrukce… (např. Piš stručně a srozumitelně)", text: newRuleBinding)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { addRule() }
-                    Button("Přidat") { addRule() }
-                        .disabled(viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Text("Zapnutá pravidla se posílají modelu na začátku každé konverzace. Můžeš je kdykoli upravit, vypnout nebo smazat — změna platí od další zprávy.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            }
+
+            Section("Výchozí model") {
+                modelRow
             }
         }
         .formStyle(.grouped)
@@ -218,7 +188,7 @@ private struct GeneralSettingsTab: View {
                 .accessibilityLabel("Přidat nebo odebrat oblíbený model")
             }
         }
-        Text("Nový chat použije tenhle model. V každém chatu jde poskytovatel i model změnit liště u psacího okna.")
+        Text("Nový chat začne s tímto modelem. V každém chatu jde poskytovatel i model změnit u psacího okna.")
             .font(.caption)
             .foregroundStyle(.secondary)
     }
@@ -233,67 +203,193 @@ private struct GeneralSettingsTab: View {
     }
 }
 
+// MARK: - Pravidla pro agenty
+
+private struct RulesSettingsPage: View {
+    @Environment(ChatViewModel.self) private var viewModel
+    @Environment(AppSettings.self) private var settings
+
+    private var newRuleBinding: Binding<String> {
+        Binding(get: { viewModel.newRuleDraft }, set: { viewModel.newRuleDraft = $0 })
+    }
+
+    private func ruleTextBinding(for id: UUID) -> Binding<String> {
+        Binding(
+            get: { settings.agentRules.first(where: { $0.id == id })?.text ?? "" },
+            set: { if let index = settings.agentRules.firstIndex(where: { $0.id == id }) { settings.agentRules[index].text = $0 } }
+        )
+    }
+
+    private func ruleEnabledBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { settings.agentRules.first(where: { $0.id == id })?.isEnabled ?? false },
+            set: { if let index = settings.agentRules.firstIndex(where: { $0.id == id }) { settings.agentRules[index].isEnabled = $0 } }
+        )
+    }
+
+    private func addRule() {
+        let text = viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        settings.agentRules.append(AgentRule(text: text))
+        viewModel.newRuleDraft = ""
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                if settings.agentRules.isEmpty {
+                    Text("Zatím žádná pravidla. Přidej první instrukci níže — bude platit pro všechny konverzace.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(settings.agentRules) { rule in
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: ruleEnabledBinding(for: rule.id))
+                            .labelsHidden()
+                            .help(rule.isEnabled ? "Pravidlo je zapnuté" : "Pravidlo je vypnuté")
+                        TextField("Pravidlo", text: ruleTextBinding(for: rule.id))
+                            .textFieldStyle(.roundedBorder)
+                        Button(role: .destructive) {
+                            settings.agentRules.removeAll { $0.id == rule.id }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Smazat pravidlo")
+                        .accessibilityLabel("Smazat pravidlo")
+                    }
+                }
+                HStack(spacing: 8) {
+                    TextField("Nová instrukce… (např. Piš stručně a srozumitelně)", text: newRuleBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { addRule() }
+                    Button("Přidat") { addRule() }
+                        .disabled(viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } header: {
+                Text("Pravidla pro agenty")
+            } footer: {
+                Text("Zapnutá pravidla se posílají modelu na začátku každé konverzace. Můžeš je kdykoli upravit, vypnout nebo smazat — změna platí od další zprávy.")
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Chování chatu
+
+private struct BehaviorSettingsPage: View {
+    @Environment(ChatViewModel.self) private var viewModel
+    @Environment(AppSettings.self) private var settings
+
+    private var temperatureEnabledBinding: Binding<Bool> {
+        Binding(get: { settings.temperatureEnabled }, set: { settings.temperatureEnabled = $0 })
+    }
+    private var temperatureBinding: Binding<Double> {
+        Binding(get: { settings.temperature }, set: { settings.temperature = $0 })
+    }
+    private var showToolDetailsBinding: Binding<Bool> {
+        Binding(get: { settings.showToolDetails }, set: { settings.showToolDetails = $0 })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Zobrazovat podrobnosti nástrojů", isOn: showToolDetailsBinding)
+                Text("Když je vypnuto, u nástrojů se v chatu ukazují jen stručné kroky. Plný výstup (např. obsah souborů) lze rozbalit u jednotlivé zprávy přímo v chatu.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Nástroje v chatu")
+            }
+
+            Section {
+                Toggle("Vlastní teplota", isOn: temperatureEnabledBinding)
+                Text("Teplota určuje, jak moc má model improvizovat. Pro běžné použití stačí nechat vypnuté.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if settings.temperatureEnabled {
+                    HStack {
+                        Slider(value: temperatureBinding, in: 0...2, step: 0.1)
+                        Text(settings.temperature, format: .number.precision(.fractionLength(1)))
+                            .frame(width: 44)
+                            .monospacedDigit()
+                    }
+                }
+            } header: {
+                Text("Teplota odpovědí")
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
 // MARK: - MCP
 
 private struct MCPTab: View {
     @Environment(ChatViewModel.self) private var viewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("MCP servery běží lokálně jako procesy (stdio). Příkaz musí být důvěryhodný – poběží s vašimi právy. Konfigurace: ~/Library/Application Support/Lumichat/mcp.json")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        Form {
+            Section {
+                Text("Servery běží lokálně na tvém počítači. Používej jen příkazy, kterým důvěřuješ — poběží s tvými oprávněními.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
 
-            List {
-                ForEach(Array(viewModel.mcpConfigDraft.servers.enumerated()), id: \.offset) { index, server in
+            ForEach(Array(viewModel.mcpConfigDraft.servers.enumerated()), id: \.offset) { index, server in
+                Section {
                     serverEditor(index: index, server: server)
+                } header: {
+                    Text(server.name.isEmpty ? "Server" : server.name)
                 }
             }
-            .frame(maxHeight: 260)
 
-            HStack {
-                Button {
-                    viewModel.mcpConfigDraft.servers.append(MCPServerConfig(
-                        name: "nový-server",
-                        command: "npx",
-                        args: ["-y", "package-name"],
-                        enabled: false
-                    ))
-                } label: { Label("Přidat server", systemImage: "plus") }
+            Section {
+                HStack(spacing: 8) {
+                    Button {
+                        viewModel.mcpConfigDraft.servers.append(MCPServerConfig(
+                            name: "nový-server",
+                            command: "npx",
+                            args: ["-y", "package-name"],
+                            enabled: false
+                        ))
+                    } label: { Label("Přidat server", systemImage: "plus") }
 
-                Spacer()
+                    Spacer()
 
-                if viewModel.mcpIsTesting { ProgressView().controlSize(.small) }
-                Button("Testovat připojení") {
-                    saveConfig(reconnect: false)
-                    Task {
-                        viewModel.mcpIsTesting = true
-                        await viewModel.testMCP()
-                        viewModel.mcpIsTesting = false
+                    if viewModel.mcpIsTesting { ProgressView().controlSize(.small) }
+                    Button("Testovat připojení") {
+                        saveConfig(reconnect: false)
+                        Task {
+                            viewModel.mcpIsTesting = true
+                            await viewModel.testMCP()
+                            viewModel.mcpIsTesting = false
+                        }
                     }
+                    Button("Uložit a znovu připojit") { saveConfig(reconnect: true) }
+                        .keyboardShortcut(.defaultAction)
                 }
-                Button("Uložit a znovu připojit") { saveConfig(reconnect: true) }
-                    .keyboardShortcut(.defaultAction)
+                if viewModel.mcpSavedNote {
+                    Text("Uloženo a znovu připojeno k zapnutým serverům.")
+                        .font(.caption).foregroundStyle(.green)
+                }
+            } footer: {
+                Text("Příklad: příkaz `npx`, argumenty `-y, @modelcontextprotocol/server-filesystem, /Users/vas/adresar`. Po uložení tě aplikace u každého volání nástroje požádá o povolení — můžeš ho nastavit natrvalo. Konfigurace: ~/Library/Application Support/Lumichat/mcp.json")
             }
-
-            if viewModel.mcpSavedNote {
-                Text("Uloženo. Znovu připojeno k zapnutým serverům.")
-                    .font(.caption).foregroundStyle(.green)
-            }
-            Text("Příklad: příkaz `npx`, argumenty `-y, @modelcontextprotocol/server-filesystem, /Users/vas/adresar`. Po uložení zeptá aplikace na povolení každého volání nástroje – volbu lze nastavit natrvalo.")
-                .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(16)
+        .formStyle(.grouped)
         .onAppear {
             viewModel.mcpConfigDraft = MCPConfigFile.load()
         }
     }
 
     private func serverEditor(index: Int, server: MCPServerConfig) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                TextField("Název", text: binding(index, \.name))
-                    .frame(width: 130)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("Název serveru", text: binding(index, \.name))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
                 Toggle("", isOn: binding(index, \.enabled)).labelsHidden()
                 Text(server.enabled ? "zapnuto" : "vypnuto")
                     .font(.caption).foregroundStyle(.secondary)
@@ -302,19 +398,24 @@ private struct MCPTab: View {
                     viewModel.mcpConfigDraft.servers.remove(at: index)
                 } label: { Image(systemName: "trash") }
                 .buttonStyle(.borderless)
+                .help("Odebrat server")
+                .accessibilityLabel("Odebrat server")
             }
-            Text("Příkaz").font(.caption).foregroundStyle(.secondary)
-            TextField("python3, npx nebo úplná cesta", text: binding(index, \.command))
-                .font(.system(.body, design: .monospaced))
-            Text("Argumenty (oddělené čárkou)").font(.caption).foregroundStyle(.secondary)
-            TextField("-y, název-balíčku, /cesta/projektu", text: argsBinding(index: index))
-                .font(.system(.body, design: .monospaced))
-            Text("Proměnné prostředí (nepovinné)").font(.caption).foregroundStyle(.secondary)
-            TextField("KEY=hodnota, DALŠÍ=hodnota", text: envBinding(index: index))
-                .font(.system(.body, design: .monospaced))
+            LabeledContent("Příkaz") {
+                TextField("python3, npx nebo úplná cesta", text: binding(index, \.command))
+                    .font(.system(.body, design: .monospaced))
+            }
+            LabeledContent("Argumenty") {
+                TextField("-y, název-balíčku, /cesta/projektu", text: argsBinding(index: index))
+                    .font(.system(.body, design: .monospaced))
+            }
+            LabeledContent("Prostředí") {
+                TextField("KEY=hodnota, DALŠÍ=hodnota", text: envBinding(index: index))
+                    .font(.system(.body, design: .monospaced))
+            }
             statusRow(for: server.name)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder

@@ -80,6 +80,7 @@ final class ChatViewModel {
     var renameDraft: String = ""
     var showRenameDialog: Bool = false
     var sidebarShowsArchive: Bool = false
+    var selectedSettingsSection: SettingsSection = .provider
     var hoveredConversationID: UUID?
     private var isGeneratingTitle: Bool = false
     var chatIsNearBottom: Bool = true
