@@ -37,6 +37,7 @@ struct ContentView: View {
         } detail: {
             if let conversation = viewModel.selectedConversation {
                 ChatView(conversation: conversation)
+                    .id(conversation.id)
             } else {
                 ContentUnavailableView {
                     Label("Žádná konverzace", systemImage: "bubble.left.and.bubble.right")
