@@ -1008,7 +1008,12 @@ final class ChatViewModel {
 
     func openFilePreview(path: String) {
         let expanded = (path as NSString).expandingTildeInPath
-        openFilePreview(url: URL(fileURLWithPath: expanded))
+        // Relativní cesty (model je často píše bez /Users/…) patří do domovského adresáře,
+        // stejně jako je řeší FileToolExecutor při zápisu/čtení.
+        let url = expanded.hasPrefix("/")
+            ? URL(fileURLWithPath: expanded)
+            : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(expanded)
+        openFilePreview(url: url)
     }
 
     func openToolFilePreview(toolCallId: String?) {
