@@ -237,6 +237,20 @@ struct ContentView: View {
 
 // MARK: - Chat
 
+/// Položka zobrazení chatu – při vypnutých podrobnostech se po sobě jdoucí výsledky
+/// čtení/prohlížení slévají do jedné shrnuté skupiny místo řady samostatných boxů.
+private enum MessageDisplayItem {
+    case message(StoredMessage)
+    case toolGroup([StoredMessage])
+
+    var id: String {
+        switch self {
+        case .message(let message): return message.id.uuidString
+        case .toolGroup(let messages): return "group-" + (messages.last?.id.uuidString ?? "")
+        }
+    }
+}
+
 struct ChatView: View {
     let conversation: Conversation
     @Environment(ChatViewModel.self) private var viewModel
@@ -370,13 +384,19 @@ struct ChatView: View {
                             if conversation.messages.isEmpty {
                                 emptyState(minHeight: max(320, viewport.size.height - 80))
                             }
-                            ForEach(conversation.messages) { message in
-                                MessageRowView(
-                                    message: message,
-                                    isStreaming: viewModel.isStreaming(conversation.id)
-                                        && message.id == conversation.messages.last?.id
-                                )
+                            ForEach(displayItems(), id: \.id) { item in
+                                switch item {
+                                case .message(let message):
+                                    MessageRowView(
+                                        message: message,
+                                        isStreaming: viewModel.isStreaming(conversation.id)
+                                            && message.id == conversation.messages.last?.id
+                                    )
                                     .id(message.id)
+                                case .toolGroup(let messages):
+                                    toolGroupView(messages)
+                                        .id(messages.last?.id ?? UUID())
+                                }
                             }
                         }
                         .padding(20)
@@ -466,6 +486,102 @@ struct ChatView: View {
         } else {
             proxy.scrollTo(last.id, anchor: .bottom)
         }
+    }
+
+    /// Seskupí po sobě jdoucí výsledky čtení/prohlížení do jedné položky (jen při vypnutých
+    /// podrobnostech) – místo řady boxů „čte soubor X / čte soubor Y“ jedna věta o postupu.
+    private func displayItems() -> [MessageDisplayItem] {
+        let messages = conversation.messages
+        guard !viewModel.settings.showToolDetails else {
+            return messages.map { .message($0) }
+        }
+        var callByID: [String: ToolCall] = [:]
+        for message in messages {
+            for call in message.toolCalls ?? [] { callByID[call.id] = call }
+        }
+        var items: [MessageDisplayItem] = []
+        var pendingGroup: [StoredMessage] = []
+        func flushGroup() {
+            if !pendingGroup.isEmpty {
+                items.append(.toolGroup(pendingGroup))
+                pendingGroup = []
+            }
+        }
+        for message in messages {
+            let toolName = message.role == .tool
+                ? message.toolCallId.flatMap { callByID[$0]?.name }
+                : nil
+            if let toolName, toolName == "read_file" || toolName == "list_directory" {
+                pendingGroup.append(message)
+            } else {
+                flushGroup()
+                items.append(.message(message))
+            }
+        }
+        flushGroup()
+        return items
+    }
+
+    private func toolGroupView(_ messages: [StoredMessage]) -> some View {
+        let names = Set(messages.map { viewModel.toolName(for: $0.toolCallId ?? "") })
+        let title: String
+        if names == ["read_file"] {
+            title = "Četl podklady v projektu"
+        } else if names == ["list_directory"] {
+            title = "Prohlédl projekt"
+        } else {
+            title = "Procházel projekt"
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "hammer").foregroundStyle(.secondary)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                Text(messages.count > 1 ? "hotovo · \(messages.count) kroků" : "hotovo")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            DisclosureGroup("Zobrazit podrobnosti") {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(messages, id: \.id) { message in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(toolDetailTitle(for: message))
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if viewModel.toolName(for: message.toolCallId ?? "") == "read_file" {
+                                    Button("Zobrazit soubor") {
+                                        viewModel.openToolFilePreview(toolCallId: message.toolCallId)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(LumichatTheme.indigo)
+                                }
+                            }
+                            Text(message.content)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .lineLimit(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func toolDetailTitle(for message: StoredMessage) -> String {
+        guard let call = viewModel.toolCall(for: message.toolCallId ?? "") else { return "nástroj" }
+        let path = JSONValue(jsonString: call.arguments)?["path"]?.stringValue
+        return path.map { "\(call.name): \($0)" } ?? call.name
     }
 
     private func emptyState(minHeight: CGFloat) -> some View {

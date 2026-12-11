@@ -552,8 +552,8 @@ public enum TestCases {
         checker.expectEqual(summary("Odpověď uživatele na otázku „Barvu?“:\nmodrou", "ask_question"), "odpověděl: modrou", "odpověď na otázku")
         checker.expectEqual(summary("Uživatel na otázku neodpověděl (přeskočil ji). Pokračuj.", "ask_question"), "bez odpovědi", "přeskočená otázka")
         // Srozumitelné popisy činností místo technických názvů a JSON argumentů.
-        checker.expectEqual(ToolCall(id: "1", name: "list_directory", arguments: "{\"path\":\"Sites/dev/analytics\"}").activityDescription, "Prohlíží složku Sites/dev/analytics", "list_directory lidsky")
-        checker.expectEqual(ToolCall(id: "2", name: "read_file", arguments: "{\"path\":\"a/b.md\"}").activityDescription, "Čte soubor a/b.md", "read_file lidsky")
+        checker.expectEqual(ToolCall(id: "1", name: "list_directory", arguments: "{\"path\":\"Sites/dev/analytics\"}").activityDescription, "Prohlíží projekt", "list_directory obecně, bez cesty")
+        checker.expectEqual(ToolCall(id: "2", name: "read_file", arguments: "{\"path\":\"a/b.md\"}").activityDescription, "Čte podklady v projektu", "read_file obecně, bez cesty")
         checker.expectEqual(ToolCall(id: "3", name: "write_file", arguments: "{\"path\":\"ZADANI.md\",\"content\":\"x\"}").activityDescription, "Ukládá soubor ZADANI.md", "write_file lidsky")
         checker.expectEqual(ToolCall(id: "4", name: "ask_question", arguments: "{}").activityDescription, "Ptá se tě na doplňující otázku", "ask_question lidsky")
         checker.expectEqual(ToolCall(id: "5", name: "filesystem__read_text_file", arguments: "{}").activityDescription, "Používá nástroj: read text file", "MCP nástroj lidsky")

@@ -526,9 +526,9 @@ extension ToolCall {
         let path = args?["path"]?.stringValue
         switch name {
         case "list_directory":
-            return path.map { "Prohlíží složku \($0)" } ?? "Prohlíží složku"
+            return "Prohlíží projekt"
         case "read_file":
-            return path.map { "Čte soubor \($0)" } ?? "Čte soubor"
+            return "Čte podklady v projektu"
         case "write_file":
             return path.map { "Ukládá soubor \($0)" } ?? "Ukládá soubor"
         case "ask_question":
