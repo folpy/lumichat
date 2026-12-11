@@ -259,9 +259,11 @@ private struct RulesSettingsPage: View {
                         Toggle("", isOn: ruleEnabledBinding(for: rule.id))
                             .labelsHidden()
                             .help(rule.isEnabled ? "Pravidlo je zapnuté" : "Pravidlo je vypnuté")
-                        TextField("Pravidlo", text: ruleTextBinding(for: rule.id), axis: .vertical)
-                            .textFieldStyle(.roundedBorder)
-                            .lineLimit(1...4)
+                        TextEditor(text: ruleTextBinding(for: rule.id))
+                            .font(.callout)
+                            .frame(height: 64)
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                            .accessibilityLabel("Pravidlo")
                         Button(role: .destructive) {
                             settings.agentRules.removeAll { $0.id == rule.id }
                         } label: {
@@ -278,11 +280,15 @@ private struct RulesSettingsPage: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Nová instrukce")
                         .font(.callout.weight(.semibold))
-                    HStack(spacing: 8) {
-                        TextField("např. Piš stručně, srozumitelně a netechnicky", text: newRuleBinding, axis: .vertical)
-                            .textFieldStyle(.roundedBorder)
-                            .lineLimit(1...4)
-                            .onSubmit { addRule() }
+                    Text("Například: Piš stručně, srozumitelně a netechnicky. Když něco vysvětluješ, řekni hlavně, co to znamená pro mě.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 8) {
+                        TextEditor(text: newRuleBinding)
+                            .font(.callout)
+                            .frame(height: 76)
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                            .accessibilityLabel("Nová instrukce")
                         Button("Přidat") { addRule() }
                             .disabled(viewModel.newRuleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
