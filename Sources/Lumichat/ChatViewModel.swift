@@ -1,0 +1,979 @@
+import Foundation
+import Observation
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+import UserNotifications
+#if canImport(LumichatCore)
+import LumichatCore
+#endif
+
+struct PendingAttachment: Identifiable {
+    let id = UUID()
+    var originalName: String
+    var mimeType: String
+    var imageData: Data?    // obrázek (už zmenšený pro API)
+    var textContent: String? // textový soubor přečtený do paměti
+    var isImage: Bool { imageData != nil }
+}
+
+struct PendingApproval: Identifiable {
+    let id = UUID()
+    let conversationID: UUID
+    let call: ToolCall
+}
+
+struct PendingQuestion: Identifiable {
+    let id = UUID()
+    let conversationID: UUID
+    var question: String
+    var options: [String]
+    var draft: String = ""
+}
+
+/// Stav běhu vlákna pro zobrazení v sidebaru.
+enum ConversationRunStatus {
+    case working
+    case waiting
+    case finished
+}
+
+struct MCPServerStatus: Identifiable {
+    var id: String { name }
+    var name: String
+    var tools: [String]
+    var error: String?
+}
+
+@MainActor
+@Observable
+final class ChatViewModel {
+    // Přechodný stav UI ( bez @State – kompilovatelné i bez Xcode maker ).
+    var searchText: String = ""
+    var apiKeyDraft: String = ""
+    var apiKeySavedConfirmation: Bool = false
+    var mcpConfigDraft: MCPConfigFile = MCPConfigFile.load()
+    var mcpIsTesting: Bool = false
+    var mcpSavedNote: Bool = false
+
+    var settings: AppSettings
+    var conversations: [Conversation] = []
+    var selectedID: UUID?
+    var draft: String = ""
+    var composerTextWidth: CGFloat = 0
+    var composerAttachments: [PendingAttachment] = []
+    var isDropTargeted: Bool = false
+    var showChatModelPicker: Bool = false
+    var showSettingsModelPicker: Bool = false
+    var modelPickerSearch: String = ""
+    var modelPickerProvider: ProviderKind = .deepSeek
+    var renamingConversationID: UUID?
+    var renameDraft: String = ""
+    var showRenameDialog: Bool = false
+    var sidebarShowsArchive: Bool = false
+    var hoveredConversationID: UUID?
+    private var isGeneratingTitle: Bool = false
+    var chatIsNearBottom: Bool = true
+    var chatTopMinY: CGFloat = 0
+    var chatContentHeight: CGFloat = 0
+    var chatViewportHeight: CGFloat = 0
+    // Běhy tečou nezávisle per konverzace – každé vlákno má svůj task, chyby i čekající karty.
+    var activeStreamingConversationIDs: Set<UUID> = []
+    var errorMessages: [UUID: String] = [:]
+    var pendingApprovals: [UUID: PendingApproval] = [:]
+    var pendingQuestions: [UUID: PendingQuestion] = [:]
+    var finishedConversationIDs: Set<UUID> = []
+    private(set) var mcpStatuses: [MCPServerStatus] = []
+    var mcpToolCount: Int {
+        mcpStatuses.reduce(0) { $0 + $1.tools.count }
+    }
+
+    /// Modely OpenRouteru cachované na disku (na lokální seznam se nečeká při každém spuštění).
+    private(set) var openRouterModelsCache: [AIModel] = []
+    var isLoadingModels: Bool = false
+
+    private let keyStore: any APIKeyStoring
+    private let store: any ConversationStoring
+    private let providerClient = OpenAICompatibleProvider()
+    private let attachmentStore = AttachmentStore()
+    let fileToolExecutor = FileToolExecutor()
+
+    var totalToolCount: Int { FileToolExecutor.toolCount + QuestionToolExecutor.toolCount + mcpToolCount }
+    private var streamTasks: [UUID: Task<Void, Never>] = [:]
+    private var activeRunTokens: [UUID: UUID] = [:]
+    private var approvalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var questionContinuations: [UUID: CheckedContinuation<String?, Never>] = [:]
+    private var mcpRegistry: MCPToolRegistry?
+    private let modelsCacheURL: URL
+
+    init(
+        settings: AppSettings = AppSettings(),
+        keyStore: (any APIKeyStoring)? = nil,
+        store: (any ConversationStoring)? = nil
+    ) {
+        self.settings = settings
+        self.keyStore = keyStore ?? KeychainAPIKeyStore()
+        self.store = store ?? JSONConversationStore()
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        modelsCacheURL = support.appendingPathComponent("Lumichat/openrouter-models.json")
+
+        conversations = self.store.loadAll()
+        loadModelsCache()
+        if settings.provider == .openRouter && openRouterModelsCache.isEmpty {
+            Task { self.loadOpenRouterModels() }
+        }
+        if conversations.isEmpty {
+            let conversation = makeConversation()
+            conversations = [conversation]
+            selectedID = conversation.id
+        } else {
+            selectedID = conversations.first(where: { $0.archivedAt == nil })?.id
+        }
+        save()
+        reloadMCP(connect: false)
+    }
+
+    // MARK: - Aktuální konverzace
+
+    var selectedConversation: Conversation? {
+        conversations.first { $0.id == selectedID }
+    }
+
+    var sortedConversations: [Conversation] {
+        activeConversations
+    }
+
+    var activeConversations: [Conversation] {
+        conversations
+            .filter { $0.archivedAt == nil }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    var archivedConversations: [Conversation] {
+        conversations
+            .filter { $0.archivedAt != nil }
+            .sorted { ($0.archivedAt ?? .distantPast) > ($1.archivedAt ?? .distantPast) }
+    }
+
+    func models(for provider: ProviderKind) -> [AIModel] {
+        switch provider {
+        case .deepSeek:
+            return provider.staticModels
+        case .openRouter:
+            let current = settings.model(for: .openRouter)
+            var models = openRouterModelsCache
+            if !models.contains(where: { $0.id == current }) {
+                models.insert(AIModel(id: current), at: 0)
+            }
+            return models
+        }
+    }
+
+    func recomputeNearBottom() {
+        let maxOffset = max(0, chatContentHeight - chatViewportHeight)
+        let nearBottom = (-chatTopMinY) >= maxOffset - 140
+        if nearBottom != chatIsNearBottom { chatIsNearBottom = nearBottom }
+    }
+
+    func recentModels(for provider: ProviderKind) -> [AIModel] {
+        var seen: Set<String> = []
+        var result: [AIModel] = []
+        for conversation in sortedConversations where conversation.provider == provider {
+            let id = conversation.model
+            guard !id.isEmpty, !seen.contains(id) else { continue }
+            seen.insert(id)
+            let known = models(for: provider).first { $0.id == id } ?? AIModel(id: id)
+            result.append(known)
+            if result.count >= 6 { break }
+        }
+        return result
+    }
+
+    func favoriteModels(for provider: ProviderKind) -> [AIModel] {
+        let ids = settings.favoriteModels.compactMap { entry -> String? in
+            let prefix = "\(provider.rawValue)/"
+            guard entry.hasPrefix(prefix) else { return nil }
+            return String(entry.dropFirst(prefix.count))
+        }
+        let all = models(for: provider)
+        return ids.compactMap { id in all.first(where: { $0.id == id }) ?? AIModel(id: id) }
+    }
+
+    // MARK: - Konverzace CRUD
+
+    private func makeConversation() -> Conversation {
+        Conversation(
+            provider: settings.provider,
+            model: settings.model(for: settings.provider)
+        )
+    }
+
+    func createConversation() {
+        let conversation = makeConversation()
+        conversations.insert(conversation, at: 0)
+        selectedID = conversation.id
+        draft = ""
+        save()
+    }
+
+    func archiveConversation(id: UUID) {
+        stopStreaming(conversationID: id)
+        finishedConversationIDs.remove(id)
+        guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        conversations[index].archivedAt = Date()
+        conversations[index].touch()
+        if selectedID == id {
+            selectedID = activeConversations.first?.id
+        }
+        save()
+    }
+
+    func unarchiveConversation(id: UUID) {
+        guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        conversations[index].archivedAt = nil
+        conversations[index].touch()
+        save()
+        sidebarShowsArchive = false
+        selectedID = id
+    }
+
+    func deleteConversation(id: UUID) {
+        stopStreaming(conversationID: id)
+        finishedConversationIDs.remove(id)
+        errorMessages[id] = nil
+        conversations.removeAll { $0.id == id }
+        if selectedID == id {
+            selectedID = conversations.first?.id
+        }
+        save()
+    }
+
+    func selectConversation(id: UUID) {
+        guard selectedID != id else { return }
+        // Přepnutí vlákna běhy nezastavuje – pokračují na pozadí dál.
+        selectedID = id
+        finishedConversationIDs.remove(id)
+    }
+
+    func isStreaming(_ conversationID: UUID) -> Bool {
+        activeStreamingConversationIDs.contains(conversationID)
+    }
+
+    func errorMessage(for conversationID: UUID) -> String? {
+        errorMessages[conversationID]
+    }
+
+    func clearError(for conversationID: UUID) {
+        errorMessages[conversationID] = nil
+    }
+
+    /// Chyba pro právě otevřené vlákno (přílohy, schránka, export, načtení modelů…).
+    private func setCurrentError(_ message: String?) {
+        guard let selectedID else { return }
+        errorMessages[selectedID] = message
+    }
+
+    func pendingApproval(for conversationID: UUID) -> PendingApproval? {
+        pendingApprovals[conversationID]
+    }
+
+    func pendingQuestion(for conversationID: UUID) -> PendingQuestion? {
+        pendingQuestions[conversationID]
+    }
+
+    /// Stav vlákna pro sidebar: pracuje / čeká na uživatele (schválení nebo odpověď) / právě dokončeno.
+    func runStatus(for conversation: Conversation) -> ConversationRunStatus? {
+        if activeStreamingConversationIDs.contains(conversation.id) {
+            return (pendingApprovals[conversation.id] != nil || pendingQuestions[conversation.id] != nil) ? .waiting : .working
+        }
+        if finishedConversationIDs.contains(conversation.id) { return .finished }
+        return nil
+    }
+
+    func switchProvider(_ provider: ProviderKind) {
+        settings.provider = provider
+        guard let index = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
+        conversations[index].provider = provider
+        conversations[index].model = settings.model(for: provider)
+        conversations[index].touch()
+        save()
+        if provider == .openRouter && openRouterModelsCache.isEmpty {
+            loadOpenRouterModels()
+        }
+    }
+
+    func setModel(_ model: String) {
+        guard let index = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
+        let provider = conversations[index].provider
+        settings.setModel(model, for: provider)
+        conversations[index].model = model
+        conversations[index].touch()
+        save()
+    }
+
+    // MARK: - API klíče / modely
+
+    func apiKey(for provider: ProviderKind) -> String? {
+        keyStore.apiKey(for: provider)
+    }
+
+    func saveAPIKey(_ key: String, for provider: ProviderKind) {
+        try? keyStore.setApiKey(key, for: provider)
+    }
+
+    func deleteAPIKey(for provider: ProviderKind) {
+        try? keyStore.setApiKey(nil, for: provider)
+    }
+
+    private func loadModelsCache() {
+        guard let data = try? Data(contentsOf: modelsCacheURL),
+              let decoded = try? JSONDecoder().decode([AIModel].self, from: data) else { return }
+        openRouterModelsCache = decoded
+    }
+
+    private func saveModelsCache() {
+        let directory = modelsCacheURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(openRouterModelsCache) {
+            try? data.write(to: modelsCacheURL, options: [.atomic])
+        }
+    }
+
+    func loadOpenRouterModels() {
+        guard !isLoadingModels else { return }
+        isLoadingModels = true
+        Task {
+            defer { isLoadingModels = false }
+            do {
+                let models = try await providerClient.fetchModels(
+                    provider: .openRouter,
+                    apiKey: apiKey(for: .openRouter)
+                )
+                openRouterModelsCache = models.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                saveModelsCache()
+            } catch {
+                if openRouterModelsCache.isEmpty {
+                    setCurrentError(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    // MARK: - MCP
+
+    func reloadMCP(connect: Bool = true) {
+        let config = MCPConfigFile.load()
+        let oldRegistry = mcpRegistry
+        mcpRegistry = config.servers.contains { $0.enabled } ? MCPToolRegistry(configs: config.servers) : nil
+        mcpStatuses = config.servers.map { MCPServerStatus(name: $0.name, tools: [], error: nil) }
+        Task {
+            if let oldRegistry { await oldRegistry.stopAll() }
+            if connect { await self.testMCP() }
+        }
+    }
+
+    func testMCP() async {
+        guard let registry = mcpRegistry else {
+            mcpStatuses = MCPConfigFile.load().servers.map { MCPServerStatus(name: $0.name, tools: [], error: $0.enabled ? nil : "Vypnuto") }
+            return
+        }
+        let results = await registry.startAll()
+        mcpStatuses = results.map { MCPServerStatus(name: $0.server, tools: $0.tools.map(\.name), error: $0.error) }
+    }
+
+    // MARK: - Odeslání zprávy
+
+    func send() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !composerAttachments.isEmpty else { return }
+        guard let conversationID = selectedID,
+              let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        // Jen vlákno samotné nesmí mít rozběhnutý běh – ostatní vlákna můžou běžet dál.
+        guard !activeStreamingConversationIDs.contains(conversationID) else { return }
+        let provider = conversations[index].provider
+        let model = conversations[index].model
+
+        // DeepSeek chat model obrázky nepřijímá – rovnou to řekni, ať nevznikne chyba až na serveru.
+        if provider == .deepSeek, composerAttachments.contains(where: { $0.isImage }) {
+            errorMessages[conversationID] = "DeepSeek zatím nepřijímá obrázky. Přepni na OpenRouter s vision modelem, nebo obrázek odeber (křížek na miniatuře)."
+            return
+        }
+
+        guard let apiKey = apiKey(for: provider), !apiKey.isEmpty else {
+            errorMessages[conversationID] = ProviderError.missingAPIKey(provider).localizedDescription
+            openSettings()
+            return
+        }
+
+        // Přílohy: obrázky uložíme na disk, textové soubory přilepíme do obsahu zprávy.
+        var fullText = text
+        var storedAttachments: [StoredAttachment] = []
+        for attachment in composerAttachments {
+            if let data = attachment.imageData {
+                let ext = attachment.mimeType == "image/jpeg" ? "jpg" : attachment.mimeType == "image/png" ? "png" : "img"
+                if let relative = try? attachmentStore.save(data: data, extension: ext) {
+                    storedAttachments.append(StoredAttachment(
+                        originalName: attachment.originalName,
+                        mimeType: attachment.mimeType,
+                        storedFileName: relative
+                    ))
+                }
+            } else if let attachmentText = attachment.textContent {
+                storedAttachments.append(StoredAttachment(
+                    originalName: attachment.originalName,
+                    mimeType: attachment.mimeType,
+                    storedFileName: nil
+                ))
+                fullText += "\n\n--- Příloha: \(attachment.originalName) ---\n\(attachmentText)"
+            }
+        }
+        composerAttachments = []
+
+        draft = ""
+        errorMessages[conversationID] = nil
+        conversations[index].messages.append(StoredMessage(
+            role: .user,
+            content: fullText,
+            attachments: storedAttachments.isEmpty ? nil : storedAttachments
+        ))
+        if conversations[index].messages.count == 1 {
+            let titleSource = text.isEmpty ? (storedAttachments.first?.originalName ?? "Nová konverzace") : text
+            conversations[index].title = String(titleSource.prefix(60))
+        }
+        conversations[index].touch()
+        save()
+
+        let apiMessages = buildAPIMessages(conversation: conversations[index])
+        let placeholderID = UUID()
+        conversations[index].messages.append(StoredMessage(id: placeholderID, role: .assistant, content: ""))
+        activeStreamingConversationIDs.insert(conversationID)
+        let runToken = UUID()
+        activeRunTokens[conversationID] = runToken
+        finishedConversationIDs.remove(conversationID)
+
+        let streamer = providerClient
+        let questionExecutor = QuestionToolExecutor { [weak self] request in
+            guard let self else { return nil }
+            return await self.requestQuestion(request, conversationID: conversationID)
+        }
+        var toolExecutors: [any ToolExecuting] = [fileToolExecutor, questionExecutor]
+        if let mcpRegistry { toolExecutors.append(mcpRegistry) }
+        let tools: (any ToolExecuting)? = CompositeToolExecutor(executors: toolExecutors)
+        let engine = ChatEngine(
+            streamer: streamer,
+            tools: tools,
+            approval: { [weak self] call in
+                guard let self else { return false }
+                return await self.requestApproval(call, conversationID: conversationID)
+            }
+        )
+        let temperature = settings.effectiveTemperature
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            var currentPlaceholderID = placeholderID
+            var pendingContent = ""
+            var pendingReasoning = ""
+            var lastFlush = Date.distantPast
+
+            @MainActor func flush(force: Bool = false) {
+                let now = Date()
+                guard force || now.timeIntervalSince(lastFlush) >= 0.05 else { return }
+                lastFlush = now
+                guard let convIndex = self.conversations.firstIndex(where: { $0.id == conversationID }),
+                      let msgIndex = self.conversations[convIndex].messages.firstIndex(where: { $0.id == currentPlaceholderID }) else { return }
+                if !pendingContent.isEmpty {
+                    self.conversations[convIndex].messages[msgIndex].content += pendingContent
+                    pendingContent = ""
+                }
+                if !pendingReasoning.isEmpty {
+                    let existing = self.conversations[convIndex].messages[msgIndex].reasoning ?? ""
+                    self.conversations[convIndex].messages[msgIndex].reasoning = existing + pendingReasoning
+                    pendingReasoning = ""
+                }
+            }
+
+            do {
+                for try await event in engine.run(
+                    messages: apiMessages,
+                    provider: provider,
+                    model: model,
+                    apiKey: apiKey,
+                    temperature: temperature
+                ) {
+                    if Task.isCancelled { break }
+                    switch event {
+                    case .contentDelta(let delta):
+                        pendingContent += delta
+                        flush()
+                    case .reasoningDelta(let delta):
+                        pendingReasoning += delta
+                        flush()
+                    case .assistantMessage(let content, let reasoning, let toolCalls):
+                        flush(force: true)
+                        guard let convIndex = self.conversations.firstIndex(where: { $0.id == conversationID }),
+                              let msgIndex = self.conversations[convIndex].messages.firstIndex(where: { $0.id == currentPlaceholderID }) else { continue }
+                        // Assembler v enginu je autoritativní – přepiš nashromáždění na finální hodnoty.
+                        self.conversations[convIndex].messages[msgIndex].content = content
+                        self.conversations[convIndex].messages[msgIndex].reasoning = reasoning.isEmpty ? nil : reasoning
+                        self.conversations[convIndex].messages[msgIndex].toolCalls = toolCalls.isEmpty ? nil : toolCalls
+                        if !toolCalls.isEmpty {
+                            // Další kolo tool loopu píše do nové zprávy.
+                            let nextID = UUID()
+                            self.conversations[convIndex].messages.append(StoredMessage(id: nextID, role: .assistant, content: ""))
+                            currentPlaceholderID = nextID
+                        }
+                        self.conversations[convIndex].touch()
+                        self.save()
+                    case .toolExecuted(let call, let result):
+                        flush(force: true)
+                        self.insertToolMessage(
+                            StoredMessage(role: .tool, content: result, toolCallId: call.id),
+                            conversationID: conversationID
+                        )
+                    case .toolDenied(let call):
+                        flush(force: true)
+                        self.insertToolMessage(
+                            StoredMessage(
+                                role: .tool,
+                                content: "Uživatel zamítl volání nástroje \(call.name).",
+                                toolCallId: call.id
+                            ),
+                            conversationID: conversationID
+                        )
+                    case .finished:
+                        break
+                    }
+                }
+                flush(force: true)
+            } catch {
+                flush(force: true)
+                if !Task.isCancelled {
+                    self.errorMessages[conversationID] = error.localizedDescription
+                }
+            }
+
+            // Prázdný placeholder po chybě/zrušení zahodíme, ať v historii nezůstává duch.
+            if let convIndex = self.conversations.firstIndex(where: { $0.id == conversationID }),
+               let msgIndex = self.conversations[convIndex].messages.firstIndex(where: { $0.id == currentPlaceholderID }) {
+                let message = self.conversations[convIndex].messages[msgIndex]
+                if message.content.isEmpty && (message.reasoning?.isEmpty ?? true) && message.toolCalls?.isEmpty != false {
+                    self.conversations[convIndex].messages.remove(at: msgIndex)
+                }
+                self.conversations[convIndex].touch()
+            }
+            self.save()
+            // Ukončení registrujeme jen pokud je to pořád tentýž běh (uživatel mohl
+            // mezitím zastavit a v témže vlákně poslat zprávu znovu).
+            if self.activeRunTokens[conversationID] == runToken {
+                self.activeRunTokens[conversationID] = nil
+                self.activeStreamingConversationIDs.remove(conversationID)
+                self.streamTasks[conversationID] = nil
+            }
+            if self.errorMessages[conversationID] == nil, !Task.isCancelled {
+                self.finishedConversationIDs.insert(conversationID)
+                let finishedTitle = self.conversations.first(where: { $0.id == conversationID })?.title ?? "konverzace"
+                self.notifyConversationFinished(title: finishedTitle)
+                self.maybeGenerateTitle(conversationID: conversationID)
+            }
+        }
+        streamTasks[conversationID] = task
+    }
+
+    func stopStreaming(conversationID: UUID) {
+        guard activeStreamingConversationIDs.contains(conversationID) else { return }
+        resolveApproval(allow: false, always: false, conversationID: conversationID)
+        resolveQuestion(answer: nil, conversationID: conversationID)
+        streamTasks[conversationID]?.cancel()
+        activeStreamingConversationIDs.remove(conversationID)
+    }
+
+    private func buildAPIMessages(conversation: Conversation) -> [APIMessage] {
+        var messages: [APIMessage] = []
+        let systemPrompt = settings.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !systemPrompt.isEmpty {
+            messages.append(APIMessage(role: .system, content: systemPrompt))
+        }
+        for stored in ToolSequenceNormalizer.normalized(conversation.messages) {
+            let images = (stored.attachments ?? []).compactMap { attachment -> APIImageAttachment? in
+                guard attachment.mimeType.hasPrefix("image/"),
+                      let data = attachmentStore.data(for: attachment) else { return nil }
+                return APIImageAttachment(mimeType: attachment.mimeType, base64: data.base64EncodedString())
+            }
+            messages.append(APIMessage(stored: stored, imageAttachments: images))
+        }
+        return messages
+    }
+
+    /// Výsledek nástroje patří hned za zprávu asistenta s jeho voláním –
+    /// ne na konec seznamu (tam už mezitím vznikl placeholder dalšího kola).
+    /// Jinak poskytovatelé další požadavek odmítnou s HTTP 400.
+    private func insertToolMessage(_ message: StoredMessage, conversationID: UUID) {
+        guard let convIndex = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        var insertIndex = conversations[convIndex].messages.count
+        if let callId = message.toolCallId,
+           let assistantIndex = conversations[convIndex].messages.firstIndex(where: { $0.toolCalls?.contains(where: { $0.id == callId }) == true }) {
+            insertIndex = assistantIndex + 1
+            while insertIndex < conversations[convIndex].messages.count,
+                  conversations[convIndex].messages[insertIndex].role == .tool {
+                insertIndex += 1
+            }
+        }
+        conversations[convIndex].messages.insert(message, at: insertIndex)
+        conversations[convIndex].touch()
+        save()
+    }
+
+    // MARK: - Přílohy
+
+    func attachmentData(for attachment: StoredAttachment) -> Data? {
+        attachmentStore.data(for: attachment)
+    }
+
+    func removeComposerAttachment(id: UUID) {
+        composerAttachments.removeAll { $0.id == id }
+    }
+
+    /// Přidá obrázek (ze schránky, screenshotu nebo souboru). Velké obrázky se zmenší pro API.
+    func addImageData(_ data: Data, originalName: String = "obrázek.png") {
+        let prepared = Self.preparedImageData(data)
+        composerAttachments.append(PendingAttachment(
+            originalName: originalName,
+            mimeType: prepared.mimeType,
+            imageData: prepared.data,
+            textContent: nil
+        ))
+    }
+
+    func addAttachmentURLs(_ urls: [URL]) {
+        let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
+        let textExtensions: Set<String> = ["txt", "md", "markdown", "json", "csv", "swift", "py", "js", "ts", "html", "xml", "yaml", "yml", "log", "rtf"]
+        var unsupported: [String] = []
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            if imageExtensions.contains(ext) {
+                if let data = try? Data(contentsOf: url) {
+                    addImageData(data, originalName: url.lastPathComponent)
+                }
+            } else if textExtensions.contains(ext) {
+                if let text = try? String(contentsOf: url, encoding: .utf8) {
+                    addTextContent(text, originalName: url.lastPathComponent)
+                } else if let data = try? Data(contentsOf: url),
+                          let text = String(data: data, encoding: .utf16) {
+                    addTextContent(text, originalName: url.lastPathComponent)
+                } else {
+                    unsupported.append(url.lastPathComponent)
+                }
+            } else {
+                unsupported.append(url.lastPathComponent)
+            }
+        }
+        if !unsupported.isEmpty {
+            setCurrentError("Nepodporovaný typ přílohy: \(unsupported.joined(separator: ", ")). Podporuju obrázky (PNG/JPG/WebP) a textové soubory.")
+        }
+    }
+
+    func addTextContent(_ text: String, originalName: String) {
+        let limit = 120_000
+        let truncated = text.count > limit
+            ? String(text.prefix(limit)) + "\n\n[… text zkrácen, soubor byl příliš velký …]"
+            : text
+        composerAttachments.append(PendingAttachment(
+            originalName: originalName,
+            mimeType: "text/plain",
+            imageData: nil,
+            textContent: truncated
+        ))
+    }
+
+    /// Vloží obrázek ze schránky (např. screenshot z CleanShotu / Cmd+Shift+4 → kopírovat).
+    @discardableResult
+    func pasteImageFromClipboard() -> Bool {
+        let pasteboard = NSPasteboard.general
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            addAttachmentURLs(urls)
+            return true
+        }
+        if let image = NSImage(pasteboard: pasteboard),
+           let data = ChatTextView.pngData(from: image) {
+            addImageData(data, originalName: "obrázek ze schránky.png")
+            return true
+        }
+        setCurrentError("Ve schránce není obrázek ani soubor. Nejdřív zkopíruj screenshot (Cmd+Shift+4, pak Ctrl) nebo obrázek.")
+        return false
+    }
+
+    /// Interaktivní screenshot systému do schránky, pak se rovnou přiloží.
+    func captureScreenshot() {
+        let pasteboard = NSPasteboard.general
+        let before = pasteboard.changeCount
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-i", "-c"]
+        process.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                guard pasteboard.changeCount != before else { return } // uživatel zrušil výběr
+                _ = self?.pasteImageFromClipboard()
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            setCurrentError("Snímek obrazovky se nepodařilo spustit: \(error.localizedDescription)")
+        }
+    }
+
+    func openAttachmentPanel() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.image, .plainText, .text]
+        panel.prompt = "Přiložit"
+        panel.message = "Vyber obrázky nebo textové soubory"
+        if panel.runModal() == .OK {
+            addAttachmentURLs(panel.urls)
+        }
+    }
+
+    /// Velké screenshoty zmenší na max. 2048 px a převede na JPEG (menší payload pro API).
+    nonisolated static func preparedImageData(_ data: Data) -> (data: Data, mimeType: String) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 2048,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as CFDictionary) else {
+            return (data, "image/png")
+        }
+        let representation = NSBitmapImageRep(cgImage: thumbnail)
+        guard let jpeg = representation.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else {
+            return (data, "image/png")
+        }
+        return (jpeg, "image/jpeg")
+    }
+
+    // MARK: - Export do souborů
+
+    private func slug(_ text: String) -> String {
+        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "cs"))
+        let scalars = folded.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }
+        let slug = scalars.joined().split(separator: "-").joined(separator: "-")
+        return slug.isEmpty ? "lumichat-export" : String(slug.prefix(60))
+    }
+
+    private func saveWithPanel(content: String, suggestedFileName: String) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = suggestedFileName
+        panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try Data(content.utf8).write(to: url, options: [.atomic])
+                setCurrentError(nil)
+            } catch {
+                setCurrentError("Soubor se nepodařilo uložit: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Uloží jednu odpověď asistenta jako .md soubor (typicky zadání/přehled pro agenta).
+    func exportAssistantMessage(_ content: String) {
+        let title = selectedConversation?.title ?? "odpoved"
+        saveWithPanel(content: content, suggestedFileName: "\(slug(title)).md")
+    }
+
+    /// Export celé konverzace do jednoho .md souboru.
+    func exportCurrentConversation() {
+        guard let conversation = selectedConversation else { return }
+        saveWithPanel(content: conversation.markdownExport, suggestedFileName: "\(slug(conversation.title)).md")
+    }
+
+    /// Když uživatel zavřel okno (aplikace dál běží v menu baru) nebo je vpředu jiná aplikace,
+    /// pošleme lokální notifikaci, že odpověď doběhla. Generování samo na zavření okna nijak nereaguje – běží dál.
+    private func notifyConversationFinished(title: String) {
+        let hasVisibleWindow = NSApp.windows.contains { $0.isVisible && $0.canBecomeKey }
+        guard !NSApp.isActive || !hasVisibleWindow else { return }
+        let center = UNUserNotificationCenter.current()
+        func deliver() {
+            let content = UNMutableNotificationContent()
+            content.title = "Lumichat"
+            content.body = "Odpověď v konverzaci „\(title)“ je hotová."
+            content.sound = .default
+            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            center.add(request, withCompletionHandler: nil)
+        }
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                deliver()
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    if granted { deliver() }
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: - Názvy konverzací
+
+    func beginRenaming(_ conversation: Conversation) {
+        renamingConversationID = conversation.id
+        renameDraft = conversation.title
+        showRenameDialog = true
+    }
+
+    func commitRename() {
+        let newTitle = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let id = renamingConversationID, !newTitle.isEmpty,
+           let index = conversations.firstIndex(where: { $0.id == id }) {
+            conversations[index].title = String(newTitle.prefix(80))
+            conversations[index].titleEdited = true
+            conversations[index].touch()
+            save()
+        }
+        showRenameDialog = false
+        renamingConversationID = nil
+    }
+
+    /// Po první dokončené odpovědi nechá model vymyslet krátký název podle obsahu.
+    /// Při jakékoli chybě potichu nechá název odvozený z první zprávy.
+    private func maybeGenerateTitle(conversationID: UUID) {
+        guard !isGeneratingTitle,
+              let conversation = conversations.first(where: { $0.id == conversationID }),
+              !conversation.titleEdited,
+              let firstUser = conversation.messages.first(where: { $0.role == .user })?.content,
+              let firstAssistant = conversation.messages.first(where: { $0.role == .assistant && !$0.content.isEmpty })?.content,
+              conversation.messages.filter({ $0.role == .assistant && !$0.content.isEmpty }).count == 1,
+              let apiKey = apiKey(for: conversation.provider), !apiKey.isEmpty else { return }
+        isGeneratingTitle = true
+        let provider = conversation.provider
+        let model = conversation.model
+        let messages = TitleGenerator.requestMessages(firstUser: firstUser, firstAssistant: firstAssistant)
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isGeneratingTitle = false }
+            do {
+                var raw = ""
+                let request = ChatCompletionRequest(model: model, messages: messages, stream: true, temperature: 0.2)
+                for try await chunk in self.providerClient.stream(request: request, provider: provider, apiKey: apiKey) {
+                    raw += chunk.content
+                    if raw.count > 120 { break }
+                }
+                guard let title = TitleGenerator.cleanTitle(raw),
+                      let index = self.conversations.firstIndex(where: { $0.id == conversationID }),
+                      !self.conversations[index].titleEdited else { return }
+                self.conversations[index].title = title
+                self.conversations[index].touch()
+                self.save()
+            } catch {
+                // Název není kritický – při chybě zůstane původní.
+            }
+        }
+    }
+
+    // MARK: - Schvalování nástrojů
+
+    private func isFileTool(_ name: String) -> Bool {
+        name == FileToolExecutor.writeToolName
+            || name == FileToolExecutor.readToolName
+            || name == FileToolExecutor.listToolName
+    }
+
+    /// Zda aktuální režim (a seznam „vždy povolit“) dovolí nástroj bez ptaní.
+    private func autoAllows(_ call: ToolCall) -> Bool {
+        // Otázka modelu je neškodná a uživatel na ni odpovídá přímo v její kartě – zvlášť neschvalovat.
+        if call.name == QuestionToolExecutor.toolName { return true }
+        switch settings.approvalMode {
+        case .all:
+            return true
+        case .files:
+            if isFileTool(call.name) { return true }
+        case .ask:
+            break
+        }
+        // V režimu „Ptát se“ soubory schvaluje uživatel pokaždé – „vždy povolit“ se na ně nevztahuje
+        // (výjimka: list_directory, u kterého dává „vždy povolit“ smysl už dnes).
+        if isFileTool(call.name) {
+            return call.name == FileToolExecutor.listToolName
+                && settings.alwaysAllowedTools.contains(call.name)
+        }
+        return settings.alwaysAllowedTools.contains(call.name)
+    }
+
+    func setApprovalMode(_ mode: ApprovalMode) {
+        settings.approvalMode = mode
+        // Čekající karty, které nový režim už dovolí, rovnou odešleme jako povolené.
+        for (conversationID, pending) in pendingApprovals where autoAllows(pending.call) {
+            resolveApproval(allow: true, always: false, conversationID: conversationID)
+        }
+    }
+
+    private func requestApproval(_ call: ToolCall, conversationID: UUID) async -> Bool {
+        if autoAllows(call) { return true }
+        return await withCheckedContinuation { continuation in
+            approvalContinuations[conversationID] = continuation
+            pendingApprovals[conversationID] = PendingApproval(conversationID: conversationID, call: call)
+        }
+    }
+
+    func resolveApproval(allow: Bool, always: Bool, conversationID: UUID) {
+        guard let pending = pendingApprovals[conversationID], let continuation = approvalContinuations[conversationID] else { return }
+        if allow && always {
+            settings.alwaysAllowedTools.insert(pending.call.name)
+        }
+        pendingApprovals[conversationID] = nil
+        approvalContinuations[conversationID] = nil
+        continuation.resume(returning: allow)
+    }
+
+    // MARK: - Otázky modelu (ask_question)
+
+    private func requestQuestion(_ request: QuestionRequest, conversationID: UUID) async -> String? {
+        await withCheckedContinuation { continuation in
+            questionContinuations[conversationID] = continuation
+            pendingQuestions[conversationID] = PendingQuestion(
+                conversationID: conversationID,
+                question: request.question,
+                options: request.options
+            )
+        }
+    }
+
+    func resolveQuestion(answer: String?, conversationID: UUID) {
+        guard pendingQuestions[conversationID] != nil, let continuation = questionContinuations[conversationID] else { return }
+        pendingQuestions[conversationID] = nil
+        questionContinuations[conversationID] = nil
+        let trimmed = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        continuation.resume(returning: (trimmed?.isEmpty == false) ? trimmed : nil)
+    }
+
+    // MARK: - Pomocné
+
+    func openSettings() {
+        // macOS 14 přejmenoval showPreferencesWindow: na showSettingsWindow: – zkusíme obě varianty.
+        for name in ["showSettingsWindow:", "showPreferencesWindow:"] {
+            if NSApp.sendAction(NSSelectorFromString(name), to: nil, from: nil) {
+                return
+            }
+        }
+    }
+
+    func save() {
+        try? store.saveAll(conversations)
+    }
+
+    func toolName(for toolCallId: String) -> String {
+        for conversation in conversations {
+            for message in conversation.messages {
+                if let calls = message.toolCalls, let call = calls.first(where: { $0.id == toolCallId }) {
+                    return call.name
+                }
+            }
+        }
+        return "nástroj"
+    }
+}

@@ -1,0 +1,15 @@
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Lumichat</title>
+        <item>
+            <title>0.3.0</title>
+            <pubDate>Fri, 11 Dec 2026 16:39:03 +0100</pubDate>
+            <sparkle:version>2</sparkle:version>
+            <sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/folpy/lumichat/releases/download/v0.3.0/Lumichat-0.3.0.zip" length="2321207" type="application/octet-stream" sparkle:edSignature="902KZAlLomm72dmKsM6ov/hG4+wHTn2UOSCbm0p0VIKC84RjVvriMnhfNd8AvssyCQPAv3asf+O8PmVWDEP8Aw=="/>
+        </item>
+    </channel>
+</rss>

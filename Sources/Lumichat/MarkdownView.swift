@@ -1,0 +1,148 @@
+import SwiftUI
+import AppKit
+#if canImport(LumichatCore)
+import LumichatCore
+#endif
+
+/// Vykresluje bloky z MarkdownParseru. Inline formátování (**tučné**, `kód`, [odkaz](url), *kurzíva*)
+/// se převádí na AttributedString bez dalších závislostí.
+struct MarkdownTextView: View {
+    let markdown: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(MarkdownParser.parse(markdown).enumerated()), id: \.offset) { _, block in
+                blockView(block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: MarkdownBlock) -> some View {
+        switch block {
+        case .paragraph(let text):
+            Text(Self.attributed(text))
+                .textSelection(.enabled)
+        case .heading(let level, let text):
+            Text(Self.attributed(text))
+                .font(level <= 2 ? .title3.weight(.semibold) : .headline)
+                .padding(.top, level <= 2 ? 6 : 2)
+                .textSelection(.enabled)
+        case .code(let language, let code):
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(language ?? "kód")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        pasteboard.setString(code, forType: .string)
+                    } label: {
+                        Label("Kopírovat", systemImage: "doc.on.doc")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(code)
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(10)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
+        case .listItem(let indent, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("•").foregroundStyle(.secondary)
+                Text(Self.attributed(text)).textSelection(.enabled)
+            }
+            .padding(.leading, CGFloat(indent * 14))
+        case .orderedItem(let index, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(index).").foregroundStyle(.secondary).monospacedDigit()
+                Text(Self.attributed(text)).textSelection(.enabled)
+            }
+        case .blockquote(let text):
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2).fill(Color.secondary.opacity(0.4)).frame(width: 3)
+                Text(Self.attributed(text))
+                    .italic()
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        case .thematicBreak:
+            Divider()
+        }
+    }
+
+    static func attributed(_ markdown: String) -> AttributedString {
+        var result = AttributedString()
+        var plainRun = ""
+        let characters = Array(markdown)
+        var index = 0
+
+        func flushPlain() {
+            guard !plainRun.isEmpty else { return }
+            result += AttributedString(plainRun)
+            plainRun = ""
+        }
+        func findClosing(from start: Int, marker: String) -> Int? {
+            let markerChars = Array(marker)
+            guard start + markerChars.count <= characters.count else { return nil }
+            var position = start
+            while position + markerChars.count <= characters.count {
+                if Array(characters[position..<(position + markerChars.count)]) == markerChars {
+                    return position
+                }
+                position += 1
+            }
+            return nil
+        }
+
+        while index < characters.count {
+            let character = characters[index]
+            if character == "*", index + 1 < characters.count, characters[index + 1] == "*",
+               let closing = findClosing(from: index + 2, marker: "**") {
+                flushPlain()
+                var segment = AttributedString(String(characters[(index + 2)..<closing]))
+                segment.font = .body.weight(.bold)
+                result += segment
+                index = closing + 2
+            } else if character == "*", let closing = findClosing(from: index + 1, marker: "*") {
+                flushPlain()
+                var segment = AttributedString(String(characters[(index + 1)..<closing]))
+                segment.font = .body.italic()
+                result += segment
+                index = closing + 1
+            } else if character == "`", let closing = findClosing(from: index + 1, marker: "`") {
+                flushPlain()
+                var segment = AttributedString(String(characters[(index + 1)..<closing]))
+                segment.font = .system(.body, design: .monospaced)
+                result += segment
+                index = closing + 1
+            } else if character == "[",
+                      let bracket = findClosing(from: index + 1, marker: "]("),
+                      let paren = findClosing(from: bracket + 2, marker: ")") {
+                flushPlain()
+                let label = String(characters[(index + 1)..<bracket])
+                let urlString = String(characters[(bracket + 2)..<paren])
+                var segment = AttributedString(label)
+                if let url = URL(string: urlString) {
+                    segment.link = url
+                }
+                result += segment
+                index = paren + 1
+            } else {
+                plainRun.append(character)
+                index += 1
+            }
+        }
+        flushPlain()
+        return result
+    }
+}
