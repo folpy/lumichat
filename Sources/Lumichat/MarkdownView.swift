@@ -88,8 +88,40 @@ struct MarkdownTextView: View {
 
         func flushPlain() {
             guard !plainRun.isEmpty else { return }
-            result += AttributedString(plainRun)
+            let text = plainRun
             plainRun = ""
+            // Absolutní cesty k souborům (/Users/…, ~/…) se kreslí jako klikací odkazy
+            // (schéma lumichat-file://) – náhled souboru řeší MessageRowView přes openURL.
+            let nsText = text as NSString
+            guard let regex = try? NSRegularExpression(pattern: #"(^|[\s:(`])((?:/Users/|~/)[^\s)]+)"#) else {
+                result += AttributedString(text)
+                return
+            }
+            var cursor = 0
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: nsText.length)) {
+                let pathRange = match.range(at: 2)
+                guard pathRange.location != NSNotFound else { continue }
+                var end = pathRange.location + pathRange.length
+                while end > pathRange.location,
+                      ".,;:!?".contains(nsText.substring(with: NSRange(location: end - 1, length: 1))) {
+                    end -= 1
+                }
+                guard end > pathRange.location else { continue }
+                if pathRange.location > cursor {
+                    result += AttributedString(nsText.substring(with: NSRange(location: cursor, length: pathRange.location - cursor)))
+                }
+                let path = nsText.substring(with: NSRange(location: pathRange.location, length: end - pathRange.location))
+                var segment = AttributedString(path)
+                if let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+                   let url = URL(string: "lumichat-file://" + encoded) {
+                    segment.link = url
+                }
+                result += segment
+                cursor = end
+            }
+            if cursor < nsText.length {
+                result += AttributedString(nsText.substring(with: NSRange(location: cursor, length: nsText.length - cursor)))
+            }
         }
         func findClosing(from start: Int, marker: String) -> Int? {
             let markerChars = Array(marker)

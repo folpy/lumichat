@@ -245,6 +245,13 @@ struct ChatView: View {
         Binding(get: { viewModel.draft }, set: { viewModel.draft = $0 })
     }
 
+    private var filePreviewBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.filePreview != nil },
+            set: { if !$0 { viewModel.filePreview = nil } }
+        )
+    }
+
     private func questionDraftBinding(for pending: PendingQuestion) -> Binding<String> {
         Binding(
             get: { viewModel.pendingQuestions[pending.conversationID]?.draft ?? "" },
@@ -321,6 +328,11 @@ struct ChatView: View {
                 viewModel.setModel(model.id)
             }
         }
+        .sheet(isPresented: filePreviewBinding) {
+            if let preview = viewModel.filePreview {
+                FilePreviewView(preview: preview)
+            }
+        }
     }
 
     private var header: some View {
@@ -359,7 +371,11 @@ struct ChatView: View {
                                 emptyState(minHeight: max(320, viewport.size.height - 80))
                             }
                             ForEach(conversation.messages) { message in
-                                MessageRowView(message: message, isStreaming: viewModel.isStreaming(conversation.id))
+                                MessageRowView(
+                                    message: message,
+                                    isStreaming: viewModel.isStreaming(conversation.id)
+                                        && message.id == conversation.messages.last?.id
+                                )
                                     .id(message.id)
                             }
                         }
@@ -466,10 +482,10 @@ struct ChatView: View {
         HStack(spacing: 10) {
             Image(systemName: "hammer.fill").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                if pending.call.name == "write_file" || pending.call.name == "read_file",
+                if pending.call.name == "write_file" || pending.call.name == "read_file" || pending.call.name == "list_directory",
                    let args = JSONValue(jsonString: pending.call.arguments),
                    let path = args["path"]?.stringValue {
-                    Text(pending.call.name == "write_file" ? "Zapsat soubor?" : "Přečíst soubor?")
+                    Text(pending.call.name == "write_file" ? "Zapsat soubor?" : pending.call.name == "read_file" ? "Přečíst soubor?" : "Prohlédnout složku?")
                         .font(.callout.weight(.semibold))
                     Text(path)
                         .font(.caption.monospaced().weight(.semibold))
@@ -751,6 +767,14 @@ struct MessageRowView: View {
     var isStreaming: Bool = false
     @Environment(ChatViewModel.self) private var viewModel
 
+    private var toolName: String {
+        viewModel.toolName(for: message.toolCallId ?? "")
+    }
+
+    private var toolActivity: String {
+        viewModel.toolCall(for: message.toolCallId ?? "")?.activityDescription ?? toolName
+    }
+
     var body: some View {
         switch message.role {
         case .user:
@@ -816,17 +840,21 @@ struct MessageRowView: View {
                             .accessibilityLabel("Uložit odpověď jako soubor")
                         }
                     }
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard url.scheme == "lumichat-file" else { return .systemAction }
+                        viewModel.openFilePreview(path: url.path)
+                        return .handled
+                    })
                 }
                 if let toolCalls = message.toolCalls, !toolCalls.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(toolCalls.enumerated()), id: \.offset) { _, call in
                             HStack(spacing: 6) {
                                 Image(systemName: "hammer")
-                                Text(call.name).font(.caption.monospaced())
-                                Text(call.arguments)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
+                                Text(call.activityDescription)
+                                    .font(.caption)
                                     .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
                             .foregroundStyle(.secondary)
                         }
@@ -840,12 +868,23 @@ struct MessageRowView: View {
                 Image(systemName: "hammer").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(viewModel.toolName(for: message.toolCallId ?? ""))
+                        Text(toolActivity)
                             .font(.caption.weight(.semibold))
-                        Text(message.toolResultSummary(toolName: viewModel.toolName(for: message.toolCallId ?? "")))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(message.toolResultSummary(toolName: toolName))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if toolName == "write_file" || toolName == "read_file" {
+                            Button("Zobrazit soubor") {
+                                viewModel.openToolFilePreview(toolCallId: message.toolCallId)
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(LumichatTheme.indigo)
+                            .help("Otevřít obsah souboru v náhledu")
+                        }
                     }
                     if viewModel.settings.showToolDetails {
                         Text(message.content)
@@ -889,5 +928,66 @@ struct MessageRowView: View {
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.92))
         }
+    }
+}
+
+// MARK: - Náhled souboru
+
+struct FilePreviewView: View {
+    let preview: FilePreview
+    @Environment(\.dismiss) private var dismiss
+
+    private var isMarkdown: Bool {
+        ["md", "markdown", "txt"].contains(preview.url.pathExtension.lowercased())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text")
+                    .foregroundStyle(LumichatTheme.indigo)
+                Text(preview.url.path)
+                    .font(.system(.callout, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(preview.url.path)
+                Spacer()
+                Button("Kopírovat") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(preview.content, forType: .string)
+                }
+                .help("Zkopírovat obsah do schránky")
+                Button("Otevřít") {
+                    NSWorkspace.shared.open(preview.url)
+                }
+                .help("Otevřít soubor v přidružené aplikaci")
+                Button("Zavřít") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            if preview.isTruncated {
+                Text("Obsah je zkrácený na prvních 200 000 znaků — celý soubor otevři tlačítkem „Otevřít“.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            ScrollView {
+                if isMarkdown {
+                    MarkdownTextView(markdown: preview.content)
+                        .frame(maxWidth: 820, alignment: .leading)
+                } else {
+                    Text(preview.content)
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 760, height: 560)
     }
 }

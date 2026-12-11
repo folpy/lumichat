@@ -31,6 +31,14 @@ struct PendingQuestion: Identifiable {
     var draft: String = ""
 }
 
+/// Náhled souboru v popup okně (klik na cestu v odpovědi nebo „Zobrazit soubor“ u výsledku nástroje).
+struct FilePreview: Identifiable {
+    let id = UUID()
+    var url: URL
+    var content: String
+    var isTruncated: Bool
+}
+
 /// Stav běhu vlákna pro zobrazení v sidebaru.
 enum ConversationRunStatus {
     case working
@@ -82,6 +90,7 @@ final class ChatViewModel {
     var errorMessages: [UUID: String] = [:]
     var pendingApprovals: [UUID: PendingApproval] = [:]
     var pendingQuestions: [UUID: PendingQuestion] = [:]
+    var filePreview: FilePreview?
     var finishedConversationIDs: Set<UUID> = []
     private(set) var mcpStatuses: [MCPServerStatus] = []
     var mcpToolCount: Int {
@@ -118,6 +127,11 @@ final class ChatViewModel {
         modelsCacheURL = support.appendingPathComponent("Lumichat/openrouter-models.json")
 
         conversations = self.store.loadAll()
+        // Prázdné placeholdery z běhu, který aplikace nestihla při ukončení uklidit,
+        // jinak v historii zůstávají jako „duchové“ (a při dalším běhu se tváří jako načítání).
+        for i in conversations.indices {
+            conversations[i].messages.removeAll(where: Self.isEmptyPlaceholder)
+        }
         loadModelsCache()
         if settings.provider == .openRouter && openRouterModelsCache.isEmpty {
             Task { self.loadOpenRouterModels() }
@@ -131,6 +145,14 @@ final class ChatViewModel {
         }
         save()
         reloadMCP(connect: false)
+    }
+
+    /// Prázdná zpráva asistenta bez obsahu, přemýšlení i volání nástrojů = nedokončený placeholder běhu.
+    static func isEmptyPlaceholder(_ message: StoredMessage) -> Bool {
+        message.role == .assistant
+            && message.content.isEmpty
+            && (message.reasoning?.isEmpty ?? true)
+            && (message.toolCalls?.isEmpty ?? true)
     }
 
     // MARK: - Aktuální konverzace
@@ -431,6 +453,7 @@ final class ChatViewModel {
 
         draft = ""
         errorMessages[conversationID] = nil
+        conversations[index].messages.removeAll(where: Self.isEmptyPlaceholder)
         conversations[index].messages.append(StoredMessage(
             role: .user,
             content: fullText,
@@ -966,14 +989,54 @@ final class ChatViewModel {
         try? store.saveAll(conversations)
     }
 
-    func toolName(for toolCallId: String) -> String {
+    func toolCall(for toolCallId: String) -> ToolCall? {
         for conversation in conversations {
             for message in conversation.messages {
                 if let calls = message.toolCalls, let call = calls.first(where: { $0.id == toolCallId }) {
-                    return call.name
+                    return call
                 }
             }
         }
-        return "nástroj"
+        return nil
+    }
+
+    func toolName(for toolCallId: String) -> String {
+        toolCall(for: toolCallId)?.name ?? "nástroj"
+    }
+
+    // MARK: - Náhled souboru
+
+    func openFilePreview(path: String) {
+        let expanded = (path as NSString).expandingTildeInPath
+        openFilePreview(url: URL(fileURLWithPath: expanded))
+    }
+
+    func openToolFilePreview(toolCallId: String?) {
+        guard let toolCallId,
+              let call = toolCall(for: toolCallId),
+              let args = JSONValue(jsonString: call.arguments),
+              let path = args["path"]?.stringValue else { return }
+        openFilePreview(path: path)
+    }
+
+    func openFilePreview(url: URL) {
+        let text: String
+        do {
+            text = try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            do {
+                text = try String(contentsOf: url, encoding: .utf16)
+            } catch {
+                setCurrentError("Soubor se nepodařilo otevřít: \(url.path)")
+                return
+            }
+        }
+        let limit = 200_000
+        let truncated = text.count > limit
+        filePreview = FilePreview(
+            url: url,
+            content: truncated ? String(text.prefix(limit)) + "\n\n[… zkráceno …]" : text,
+            isTruncated: truncated
+        )
     }
 }

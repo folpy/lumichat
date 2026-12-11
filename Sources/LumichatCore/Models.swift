@@ -511,6 +511,33 @@ public enum ToolSequenceNormalizer {
     }
 }
 
+extension ToolCall {
+    /// Srozumitelný popis činnosti pro chat místo technického názvu nástroje a JSON argumentů
+    /// (např. místo `list_directory {"path":"Sites/dev"}` → „Prohlíží složku Sites/dev“).
+    public var activityDescription: String {
+        let args = JSONValue(jsonString: arguments)
+        let path = args?["path"]?.stringValue
+        switch name {
+        case "list_directory":
+            return path.map { "Prohlíží složku \($0)" } ?? "Prohlíží složku"
+        case "read_file":
+            return path.map { "Čte soubor \($0)" } ?? "Čte soubor"
+        case "write_file":
+            return path.map { "Ukládá soubor \($0)" } ?? "Ukládá soubor"
+        case "ask_question":
+            return "Ptá se tě na doplňující otázku"
+        default:
+            // MCP nástroje se exponují jako "<server>__<tool_name>".
+            let toolPart = name.components(separatedBy: "__").last ?? name
+            let human = toolPart
+                .replacingOccurrences(of: "_", with: " ")
+                .replacingOccurrences(of: "-", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+            return human.isEmpty ? "Používá nástroj" : "Používá nástroj: \(human)"
+        }
+    }
+}
+
 extension StoredMessage {
     /// Jednořádkové shrnutí výsledku nástroje pro chat (plný obsah zůstává skrytý,
     /// dokud uživatel nezapne podrobnosti nebo výsledek jednotlivě nerozbalí).
@@ -528,16 +555,7 @@ extension StoredMessage {
                 .trimmingCharacters(in: .whitespaces)
             return answer.isEmpty ? "bez odpovědi" : "odpověděl: \(String(answer.prefix(80)))"
         }
-        let count = content.count
-        let unit: String
-        if count == 1 {
-            unit = "znak"
-        } else if (2...4).contains(count % 100), !(12...14).contains(count % 100) {
-            unit = "znaky"
-        } else {
-            unit = "znaků"
-        }
-        return "hotovo · \(count) \(unit)"
+        return "hotovo"
     }
 }
 

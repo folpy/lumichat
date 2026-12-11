@@ -544,13 +544,18 @@ public enum TestCases {
         func summary(_ content: String, _ name: String) -> String {
             StoredMessage(role: .tool, content: content).toolResultSummary(toolName: name)
         }
-        checker.expectEqual(summary(String(repeating: "a", count: 519), "list_directory"), "hotovo · 519 znaků", "velký výstup jen shrnutí")
-        checker.expectEqual(summary("x", "read_file"), "hotovo · 1 znak", "jeden znak")
-        checker.expectEqual(summary("xx", "read_file"), "hotovo · 2 znaky", "dva znaky")
+        checker.expectEqual(summary(String(repeating: "a", count: 519), "list_directory"), "hotovo", "velký výstup jen prosté hotovo")
+        checker.expectEqual(summary("obsah souboru", "read_file"), "hotovo", "přečtený soubor jen hotovo")
         checker.expectEqual(summary("Zapsáno /tmp/a.txt (3 bajtů).", "write_file"), "Zapsáno /tmp/a.txt (3 bajtů).", "write_file beze změny")
         checker.expect(summary("Chyba nástroje read_file: soubor neexistuje.\nDalší řádek", "read_file").hasPrefix("Chyba nástroje"), "chyba se ukáže první řádek")
         checker.expectEqual(summary("Odpověď uživatele na otázku „Barvu?“:\nmodrou", "ask_question"), "odpověděl: modrou", "odpověď na otázku")
         checker.expectEqual(summary("Uživatel na otázku neodpověděl (přeskočil ji). Pokračuj.", "ask_question"), "bez odpovědi", "přeskočená otázka")
+        // Srozumitelné popisy činností místo technických názvů a JSON argumentů.
+        checker.expectEqual(ToolCall(id: "1", name: "list_directory", arguments: "{\"path\":\"Sites/dev/analytics\"}").activityDescription, "Prohlíží složku Sites/dev/analytics", "list_directory lidsky")
+        checker.expectEqual(ToolCall(id: "2", name: "read_file", arguments: "{\"path\":\"a/b.md\"}").activityDescription, "Čte soubor a/b.md", "read_file lidsky")
+        checker.expectEqual(ToolCall(id: "3", name: "write_file", arguments: "{\"path\":\"ZADANI.md\",\"content\":\"x\"}").activityDescription, "Ukládá soubor ZADANI.md", "write_file lidsky")
+        checker.expectEqual(ToolCall(id: "4", name: "ask_question", arguments: "{}").activityDescription, "Ptá se tě na doplňující otázku", "ask_question lidsky")
+        checker.expectEqual(ToolCall(id: "5", name: "filesystem__read_text_file", arguments: "{}").activityDescription, "Používá nástroj: read text file", "MCP nástroj lidsky")
         return TestResult(name: "Stručné shrnutí výsledků nástrojů pro chat", failures: checker.failures)
     }
 
