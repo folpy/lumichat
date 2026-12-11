@@ -68,12 +68,15 @@ Lumichat updates itself via [Sparkle](https://sparkle-project.org) using EdDSA-s
 (no Developer ID / notarization required). To cut a release:
 
 ```sh
-./release.sh 0.4.0
+./publish-release.sh        # next patch version, everything below in one go
+./publish-release.sh 0.4.0  # explicit version
 ```
 
-This bumps the build number, builds the app, creates a signed zip and a signed `appcast.xml` in
-`build/releases/`. Upload the zip as an asset of a GitHub release tagged `v0.4.0` and commit
-`appcast.xml` to the repository root — installed copies pick it up automatically.
+`publish-release.sh` runs `release.sh 0.4.0` (bumps the build number, builds the app, creates a
+signed zip and a signed `appcast.xml` in `build/releases/`), creates a GitHub release tagged
+`v0.4.0` with the zip, then commits `appcast.xml` to the repository root and pushes — installed
+copies pick it up automatically. The manual two-step equivalent is `release.sh` plus uploading the
+zip and committing the appcast yourself.
 
 ## Architecture
 

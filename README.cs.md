@@ -29,11 +29,14 @@ bez něj nainstalované kopie další aktualizace nepřijmou**).
 Nová verze:
 
 ```sh
-./release.sh 0.3.0   # zvýší build číslo, sestaví, zabalí zip a vygeneruje podepsaný appcast do build/releases/
+./publish-release.sh          # další patch verze, celý proces níže jedním příkazem
+./publish-release.sh 0.3.0    # konkrétní verze
 ```
 
-Pak zip nahraj jako asset GitHub release s tagem `v0.3.0` a `build/releases/appcast.xml` commitni do kořene
-repozitáře. První stažení aplikace z internetu je potřeba ručně povolit (Nastavení → Soukromí a zabezpečení →
+Skript zavolá `release.sh 0.3.0` (zvýší build číslo, sestaví, zabalí zip a vygeneruje podepsaný
+appcast do `build/releases/`), vytvoří GitHub release s tagem `v0.3.0` a přiloží k němu zip, pak
+`build/releases/appcast.xml` commitne do kořene repozitáře a pushne. Ruční obdoba: zip nahraj jako
+asset GitHub release a appcast commitni sám. První stažení aplikace z internetu je potřeba ručně povolit (Nastavení → Soukromí a zabezpečení →
 „Otevřít stejně“), samotné aktualizace už bez ptaní projdou. Adresa feedu jde v buildu přepsat:
 `LUMICHAT_FEED_URL=https://… ./build.sh`.
 
