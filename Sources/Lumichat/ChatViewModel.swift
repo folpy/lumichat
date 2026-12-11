@@ -71,6 +71,8 @@ final class ChatViewModel {
     var mcpConfigDraft: MCPConfigFile = MCPConfigFile.load()
     var mcpIsTesting: Bool = false
     var mcpSavedNote: Bool = false
+    var expandedMCPTech: Set<UUID> = []   // rozbalené „Technické údaje“ u karet MCP serverů
+    var expandedMCPTools: Set<UUID> = []  // rozbalené názvy nástrojů u karet MCP serverů
 
     var settings: AppSettings
     var conversations: [Conversation] = []
@@ -553,7 +555,12 @@ final class ChatViewModel {
             return await self.requestQuestion(request, conversationID: conversationID)
         }
         var toolExecutors: [any ToolExecuting] = [fileToolExecutor, questionExecutor]
-        if let mcpRegistry { toolExecutors.append(mcpRegistry) }
+        if let mcpRegistry {
+            toolExecutors.append(mcpRegistry)
+            // První běh MCP servery teprve spustí – po připojení rovnou obnov stav v Nastavení,
+            // ať případná chyba připojení není schovaná (model by jinak jen řekl, že nástroje nemá).
+            Task { await self.testMCP() }
+        }
         let tools: (any ToolExecuting)? = CompositeToolExecutor(executors: toolExecutors)
         let engine = ChatEngine(
             streamer: streamer,
@@ -623,8 +630,28 @@ final class ChatViewModel {
                         self.save()
                     case .toolExecuted(let call, let result):
                         flush(force: true)
+                        // Obrázky z nástroje (např. screenshot z Chrome MCP) uložíme jako přílohy
+                        // zprávy s výsledkem – v historii zůstanou viditelné a model je při dalším
+                        // běhu dostane znovu jako obrázky, ne aby je musel znovu získávat.
+                        var storedAttachments: [StoredAttachment] = []
+                        for image in result.images {
+                            guard let data = Data(base64Encoded: image.base64, options: [.ignoreUnknownCharacters]) else { continue }
+                            let ext = image.mimeType == "image/jpeg" ? "jpg" : image.mimeType == "image/webp" ? "webp" : "png"
+                            if let relative = try? self.attachmentStore.save(data: data, extension: ext) {
+                                storedAttachments.append(StoredAttachment(
+                                    originalName: "screenshot z nástroje \(call.name).\(ext)",
+                                    mimeType: image.mimeType,
+                                    storedFileName: relative
+                                ))
+                            }
+                        }
                         self.insertToolMessage(
-                            StoredMessage(role: .tool, content: result, toolCallId: call.id),
+                            StoredMessage(
+                                role: .tool,
+                                content: result.text,
+                                toolCallId: call.id,
+                                attachments: storedAttachments.isEmpty ? nil : storedAttachments
+                            ),
                             conversationID: conversationID
                         )
                     case .toolDenied(let call):

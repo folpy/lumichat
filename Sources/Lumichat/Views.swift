@@ -1058,6 +1058,11 @@ struct MessageRowView: View {
                             .help("Otevřít obsah souboru v náhledu")
                         }
                     }
+                    if let attachments = message.attachments, !attachments.isEmpty {
+                        ForEach(attachments) { attachment in
+                            storedAttachmentView(attachment)
+                        }
+                    }
                     if viewModel.settings.showToolDetails {
                         Text(message.content)
                             .font(.caption.monospaced())

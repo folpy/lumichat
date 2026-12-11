@@ -60,10 +60,10 @@ private final class MockTools: ToolExecuting, @unchecked Sendable {
         )]
     }
 
-    func execute(_ call: ToolCall) async throws -> String {
+    func execute(_ call: ToolCall) async throws -> ToolResult {
         lock.lock(); calls.append(call); lock.unlock()
         let args = JSONValue(jsonString: call.arguments)
-        return "echo:\(args?["text"]?.stringValue ?? "")"
+        return .textOnly("echo:\(args?["text"]?.stringValue ?? "")")
     }
 }
 
@@ -96,6 +96,7 @@ public enum TestCases {
         results.append(testMarkdown())
         results.append(testMCPConfig())
         results.append(testMCPToolsParsing())
+        results.append(testMCPCallResultParsing())
         results.append(testConversationStore())
         results.append(await testLiveMCPServer())
         results.append(testMultimodalEncoding())
@@ -245,7 +246,7 @@ public enum TestCases {
         checker.expectEqual(tools.calls.first?.name, "echo", "nástroj zavolán")
         checker.expectEqual(tools.calls.first?.arguments, "{\"text\":\"ahoj\"}", "argumenty nástroje")
         let executed = events.contains { event in
-            if case .toolExecuted(let call, let result) = event { return call.name == "echo" && result == "echo:ahoj" }
+            if case .toolExecuted(let call, let result) = event { return call.name == "echo" && result.text == "echo:ahoj" }
             return false
         }
         checker.expect(executed, "událost toolExecuted s výsledkem")
@@ -325,17 +326,66 @@ public enum TestCases {
         let config = MCPConfigFile(servers: [MCPServerConfig(name: "echo", command: "python3", args: ["s.py"])])
         try? config.save(to: url)
         checker.expectEqual(MCPConfigFile.load(from: url), config, "MCP config round-trip na disk")
+
+        // Bez souboru se nabídne přednastavený Chrome DevTools MCP (chat pak umí prohlížeč rovnou).
+        let missing = MCPConfigFile.load(from: dir.appendingPathComponent("zadny/mcp.json"))
+        checker.expectEqual(missing.servers.count, 1, "chybějící config – jeden výchozí server")
+        checker.expectEqual(missing.servers.first?.isChromeDevTools, true, "výchozí server je Chrome DevTools MCP")
+        checker.expectEqual(missing.servers.first?.command, "npx", "Chrome MCP běží přes npx")
+        checker.expectEqual(missing.servers.first?.enabled, true, "Chrome MCP je ve výchozím stavu zapnutý")
+
+        // PATH pro grafické aplikace: Homebrew adresáře se doplňují před systémové PATH.
+        let directories = MCPClient.pathDirectories(fromPath: "/usr/bin:/bin")
+        checker.expect(directories.first == "/opt/homebrew/bin", "PATH začíná Homebrew adresářem: \(directories)")
+        checker.expect(directories.contains("/usr/bin"), "PATH drží i původní systémové adresáře")
+        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/npx") {
+            checker.expectEqual(
+                MCPClient.resolvedCommandURL("npx", searchDirectories: directories)?.path,
+                "/opt/homebrew/bin/npx",
+                "npx se najde v Homebrew, i když aplikace běží s launchd PATH"
+            )
+        }
         return TestResult(name: "MCPConfig dekóduje vlastní i Claude formát", failures: checker.failures)
     }
 
     static func testMCPToolsParsing() -> TestResult {
         var checker = Checker()
-        let result = JSONValue(jsonString: "{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}}]}")
+        let result = JSONValue(jsonString: "{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo\",\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"text\":{\"$schema\":\"x\",\"type\":\"string\"}}}}]}")
         let tools = result.map { MCPClient.parseTools($0) } ?? []
         checker.expectEqual(tools.first?.name, "echo", "jméno nástroje")
         checker.expectEqual(tools.first?.inputSchema["type"]?.stringValue, "object", "schéma nástroje")
+        checker.expectEqual(tools.first?.inputSchema["$schema"], nil, "$schema ze schémat se odstraňuje (Chrome MCP ho vkládá)")
+        checker.expectEqual(tools.first?.inputSchema["properties"]?["text"]?["$schema"], nil, "$schema se odstraňuje i vnořeně")
         checker.expectEqual(MCPToolRegistry.exposedName(server: "můj server", tool: "echo"), "můj_server__echo", "exponované jméno nástroje")
+        checker.expectEqual(MCPToolRegistry.exposedName(server: "chrome-devtools", tool: "navigate_page"), "chrome_devtools__navigate_page", "Chrome MCP – exponované jméno nástroje")
         return TestResult(name: "MCP tools/list parsing a názvy nástrojů", failures: checker.failures)
+    }
+
+    static func testMCPCallResultParsing() -> TestResult {
+        var checker = Checker()
+        // Screenshot z Chrome MCP: text + image blok (base64), jak ho server skutečně vrací.
+        let shot = JSONValue(jsonString: "{\"content\":[{\"type\":\"text\",\"text\":\"Took a screenshot.\"},{\"type\":\"image\",\"data\":\"QUJD\",\"mimeType\":\"image/jpeg\"}]}")
+        let parsed = shot.flatMap { try? MCPClient.parseCallResult($0, toolName: "take_screenshot") }
+        checker.expectEqual(parsed?.text, "Took a screenshot.", "text screenshotu")
+        checker.expectEqual(parsed?.images.count, 1, "jeden obrázek ve výsledku")
+        checker.expectEqual(parsed?.images.first?.mimeType, "image/jpeg", "mimeType obrázku")
+        checker.expectEqual(parsed?.images.first?.base64, "QUJD", "base64 obrázku")
+
+        // Pouze obrázek bez textu → zástupný text, obrázek nezahodit.
+        let onlyImage = JSONValue(jsonString: "{\"content\":[{\"type\":\"image\",\"data\":\"R0lG\",\"mimeType\":\"image/png\"}]}")
+        let parsedOnly = onlyImage.flatMap { try? MCPClient.parseCallResult($0, toolName: "take_screenshot") }
+        checker.expect(!(parsedOnly?.text.isEmpty ?? true), "jen obrázek má zástupný text")
+        checker.expectEqual(parsedOnly?.images.first?.mimeType, "image/png", "jen obrázek – mimeType")
+
+        // Chybový výsledek nástroje letí jako chyba s textem serveru.
+        let failed = JSONValue(jsonString: "{\"content\":[{\"type\":\"text\",\"text\":\"stránka se nenačetla\"}],\"isError\":true}")
+        do {
+            _ = try failed.map { try MCPClient.parseCallResult($0, toolName: "navigate_page") }
+            checker.expect(false, "isError měl vyhodit chybu nástroje")
+        } catch {
+            checker.expect(error.localizedDescription.contains("stránka se nenačetla"), "chyba nese text serveru: \(error.localizedDescription)")
+        }
+        return TestResult(name: "MCP výsledek tools/call (text + obrázek, chyby)", failures: checker.failures)
     }
 
     static func testConversationStore() -> TestResult {
@@ -379,9 +429,13 @@ public enum TestCases {
         do {
             try await client.start()
             let tools = await client.toolInfos
-            checker.expectEqual(tools.map(\.name), ["echo"], "nástroje z živého serveru")
+            checker.expectEqual(tools.map(\.name), ["echo", "echo_image"], "nástroje z živého serveru")
             let output = try await client.execute(ToolCall(id: "1", name: "echo", arguments: "{\"text\":\"ahoj\"}"))
-            checker.expectEqual(output, "echo:ahoj", "výstup živého nástroje")
+            checker.expectEqual(output.text, "echo:ahoj", "výstup živého nástroje")
+            checker.expectEqual(output.images.count, 0, "textový nástroj bez obrázků")
+            let shot = try await client.execute(ToolCall(id: "2", name: "echo_image", arguments: "{}"))
+            checker.expectEqual(shot.text, "tady je obrázek", "text u obrázkového nástroje")
+            checker.expectEqual(shot.images.first?.mimeType, "image/png", "živý obrázkový výsledek (jako screenshot)")
         } catch {
             checker.expect(false, "Živý MCP server selhal: \(error.localizedDescription)")
         }
@@ -444,13 +498,13 @@ public enum TestCases {
             let definitions = await tools.availableTools()
             checker.expectEqual(definitions.map(\.name), ["write_file", "read_file", "list_directory"], "vestavěné nástroje")
             let written = try await tools.execute(ToolCall(id: "1", name: "write_file", arguments: "{\"path\":\"zadani.md\",\"content\":\"# Zadání\\nSplň úkol.\"}"))
-            checker.expect(written.contains("zadani.md"), "potvrzení zápisu: \(written)")
+            checker.expect(written.text.contains("zadani.md"), "potvrzení zápisu: \(written.text)")
             let onDisk = try? String(contentsOf: base.appendingPathComponent("zadani.md"), encoding: .utf8)
             checker.expectEqual(onDisk, "# Zadání\nSplň úkol.", "obsah souboru na disku")
             let read = try await tools.execute(ToolCall(id: "2", name: "read_file", arguments: "{\"path\":\"zadani.md\"}"))
-            checker.expectEqual(read, "# Zadání\nSplň úkol.", "read_file vrací obsah")
+            checker.expectEqual(read.text, "# Zadání\nSplň úkol.", "read_file vrací obsah")
             let listing = try await tools.execute(ToolCall(id: "3", name: "list_directory", arguments: "{}"))
-            checker.expect(listing.contains("zadani.md"), "list_directory obsahuje soubor")
+            checker.expect(listing.text.contains("zadani.md"), "list_directory obsahuje soubor")
         } catch {
             checker.expect(false, "FileTools selhaly: \(error.localizedDescription)")
         }
@@ -480,9 +534,9 @@ public enum TestCases {
             let definitions = await tools.availableTools()
             checker.expectEqual(definitions.map(\.name), ["ask_question"], "nástroj na otázky")
             let answered = try await tools.execute(ToolCall(id: "1", name: "ask_question", arguments: "{\"question\":\"Jakou barvu?\",\"options\":[\" modrá \",\"zelená\",\"modrá\",\"\"]}"))
-            checker.expect(answered.contains("modrá,zelená"), "odpověď + očištěné options bez duplicit: \(answered)")
+            checker.expect(answered.text.contains("modrá,zelená"), "odpověď + očištěné options bez duplicit: \(answered.text)")
             let plain = try await tools.execute(ToolCall(id: "2", name: "ask_question", arguments: "{\"question\":\"Jakou barvu?\"}"))
-            checker.expect(plain.contains("modrá"), "odpověď bez options: \(plain)")
+            checker.expect(plain.text.contains("modrá"), "odpověď bez options: \(plain.text)")
         } catch {
             checker.expect(false, "ask_question selhal: \(error.localizedDescription)")
         }
@@ -497,7 +551,7 @@ public enum TestCases {
         let skipping = QuestionToolExecutor { _ in nil }
         do {
             let skipped = try await skipping.execute(ToolCall(id: "4", name: "ask_question", arguments: "{\"question\":\"Barvu?\"}"))
-            checker.expect(skipped.contains("neodpověděl"), "přeskočená otázka: \(skipped)")
+            checker.expect(skipped.text.contains("neodpověděl"), "přeskočená otázka: \(skipped.text)")
         } catch {
             checker.expect(false, "přeskočená otázka měla projít: \(error.localizedDescription)")
         }
@@ -593,9 +647,9 @@ public enum TestCases {
         checker.expect(names.contains("echo") && names.contains("write_file"), "sjednocený seznam nástrojů: \(names)")
         do {
             let echo = try await composite.execute(ToolCall(id: "1", name: "echo", arguments: "{\"text\":\"hi\"}"))
-            checker.expectEqual(echo, "echo:hi", "směrování na mock nástroj")
+            checker.expectEqual(echo.text, "echo:hi", "směrování na mock nástroj")
             let written = try await composite.execute(ToolCall(id: "2", name: "write_file", arguments: "{\"path\":\"a.txt\",\"content\":\"obsah\"}"))
-            checker.expect(written.contains("a.txt"), "směrování na souborový nástroj")
+            checker.expect(written.text.contains("a.txt"), "směrování na souborový nástroj")
         } catch {
             checker.expect(false, "Composite selhal: \(error.localizedDescription)")
         }

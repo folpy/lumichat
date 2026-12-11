@@ -365,72 +365,116 @@ private struct BehaviorSettingsPage: View {
 
 private struct MCPTab: View {
     @Environment(ChatViewModel.self) private var viewModel
+    // Stav rozbalení karet drží viewModel (bez @State – projekt se kompiluje bez Xcode maker).
 
     var body: some View {
-        Form {
-            Section {
-                Text("Servery běží lokálně na tvém počítači. Používej jen příkazy, kterým důvěřuješ — poběží s tvými oprávněními.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-
-            ForEach(Array(viewModel.mcpConfigDraft.servers.enumerated()), id: \.offset) { index, server in
-                Section {
-                    serverEditor(index: index, server: server)
-                } header: {
-                    Text(server.name.isEmpty ? "Server" : server.name)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("MCP nástroje")
+                        .font(.title3.weight(.semibold))
+                    Text("Díky nim umí chat další věci – třeba procházet web v Chrome, pracovat se soubory nebo používat jiné služby. Běžné použití je jednoduché: server zapni, ulož a je to.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Text("Každý server běží na tvém počítači s tvými oprávněními, takže přidávej jen příkazy, kterým důvěřuješ.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-            }
 
-            Section {
-                HStack(spacing: 8) {
-                    Button {
-                        viewModel.mcpConfigDraft.servers.append(MCPServerConfig(
-                            name: "nový-server",
-                            command: "npx",
-                            args: ["-y", "package-name"],
-                            enabled: false
-                        ))
-                    } label: { Label("Přidat server", systemImage: "plus") }
+                if viewModel.mcpConfigDraft.servers.isEmpty {
+                    Text("Zatím žádný MCP server. Přidej Chrome tlačítkem níže, nebo vlastní server – běžné nastavení obstará předvolba a technické údaje najdeš schované přímo v kartě serveru.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                }
 
-                    Spacer()
+                ForEach(Array(viewModel.mcpConfigDraft.servers.enumerated()), id: \.offset) { index, server in
+                    serverCard(index: index, server: server)
+                }
 
-                    if viewModel.mcpIsTesting { ProgressView().controlSize(.small) }
-                    Button("Testovat připojení") {
-                        saveConfig(reconnect: false)
-                        Task {
-                            viewModel.mcpIsTesting = true
-                            await viewModel.testMCP()
-                            viewModel.mcpIsTesting = false
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        if !viewModel.mcpConfigDraft.servers.contains(where: \.isChromeDevTools) {
+                            Button {
+                                viewModel.mcpConfigDraft.servers.append(.chromeDevTools)
+                            } label: { Label("Přidat Chrome (prohlížeč)", systemImage: "safari") }
+                                .help("Oficiální Chrome DevTools MCP od Googlu – chat pak umí otevírat stránky, klikat, vyplňovat formuláře a dělat screenshoty")
                         }
+                        Button {
+                            viewModel.mcpConfigDraft.servers.append(MCPServerConfig(
+                                name: "nový-server",
+                                command: "npx",
+                                args: ["-y", "package-name"],
+                                enabled: false
+                            ))
+                        } label: { Label("Přidat vlastní server", systemImage: "plus") }
+                        Spacer()
                     }
-                    Button("Uložit a znovu připojit") { saveConfig(reconnect: true) }
-                        .keyboardShortcut(.defaultAction)
+
+                    HStack(spacing: 8) {
+                        if viewModel.mcpIsTesting {
+                            ProgressView().controlSize(.small)
+                            Text("Testuji připojení…").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Otestovat připojení") {
+                            saveConfig(reconnect: false)
+                            Task {
+                                viewModel.mcpIsTesting = true
+                                await viewModel.testMCP()
+                                viewModel.mcpIsTesting = false
+                            }
+                        }
+                        .disabled(viewModel.mcpIsTesting)
+                        Button("Uložit a znovu připojit") { saveConfig(reconnect: true) }
+                            .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if viewModel.mcpSavedNote {
+                        Text("Uloženo. Zapnuté servery se znovu připojily.")
+                            .font(.caption).foregroundStyle(.green)
+                    }
+                    Text("Volání nástrojů v chatu schvaluješ u psacího okna (výchozí režim se ptá před každým voláním). Podrobnosti: konfiguraci drží soubor ~/Library/Application Support/Lumichat/mcp.json.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                if viewModel.mcpSavedNote {
-                    Text("Uloženo a znovu připojeno k zapnutým serverům.")
-                        .font(.caption).foregroundStyle(.green)
-                }
-            } footer: {
-                Text("Příklad: příkaz `npx`, argumenty `-y, @modelcontextprotocol/server-filesystem, /Users/vas/adresar`. Po uložení tě aplikace u každého volání nástroje požádá o povolení — můžeš ho nastavit natrvalo. Konfigurace: ~/Library/Application Support/Lumichat/mcp.json")
             }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .formStyle(.grouped)
         .onAppear {
             viewModel.mcpConfigDraft = MCPConfigFile.load()
         }
     }
 
-    private func serverEditor(index: Int, server: MCPServerConfig) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                TextField("Název serveru", text: binding(index, \.name))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 180)
-                Toggle("", isOn: binding(index, \.enabled)).labelsHidden()
-                Text(server.enabled ? "zapnuto" : "vypnuto")
-                    .font(.caption).foregroundStyle(.secondary)
+    private func serverCard(index: Int, server: MCPServerConfig) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: server.isChromeDevTools ? "safari" : "server.rack")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("Název serveru", text: binding(index, \.name))
+                        .textFieldStyle(.plain)
+                        .font(.callout.weight(.semibold))
+                        .accessibilityLabel("Název serveru")
+                    Text(server.isChromeDevTools
+                        ? "Chat může otevírat stránky, klikat, vyplňovat formuláře a dělat screenshoty."
+                        : "Vlastní MCP server – příkaz a argumenty nastavíš v Technických údajích.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
+                Toggle("", isOn: binding(index, \.enabled))
+                    .labelsHidden()
+                    .help(server.enabled ? "Server je zapnutý" : "Server je vypnutý")
+                Text(server.enabled ? "Zapnuto" : "Vypnuto")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 52, alignment: .leading)
                 Button(role: .destructive) {
                     viewModel.mcpConfigDraft.servers.remove(at: index)
                 } label: { Image(systemName: "trash") }
@@ -438,34 +482,112 @@ private struct MCPTab: View {
                 .help("Odebrat server")
                 .accessibilityLabel("Odebrat server")
             }
-            LabeledContent("Příkaz") {
-                TextField("python3, npx nebo úplná cesta", text: binding(index, \.command))
-                    .font(.system(.body, design: .monospaced))
+
+            statusRow(for: server)
+
+            DisclosureGroup(isExpanded: techIsExpanded(server.id)) {
+                VStack(alignment: .leading, spacing: 10) {
+                    labeledField(
+                        label: "Příkaz ke spuštění",
+                        hint: "Program, který server spustí – např. npx nebo python3, případně úplná cesta k programu.",
+                        placeholder: "npx",
+                        text: binding(index, \.command)
+                    )
+                    labeledField(
+                        label: "Argumenty",
+                        hint: server.isChromeDevTools
+                            ? "Oddělené čárkou. Volitelně můžeš přidat --autoConnect (použije už běžící Chrome) nebo --headless (bez okna)."
+                            : "Oddělené čárkou, např. -y, název-balíčku.",
+                        placeholder: server.isChromeDevTools ? "-y, chrome-devtools-mcp@latest" : "-y, název-balíčku",
+                        text: argsBinding(index: index)
+                    )
+                    labeledField(
+                        label: "Další nastavení (prostředí)",
+                        hint: "Jen když server vyžaduje klíče nebo jiné proměnné. Formát: KLÍČ=hodnota, oddělené čárkou.",
+                        placeholder: "API_KLÍČ=tvoje-hodnota",
+                        text: envBinding(index: index)
+                    )
+                }
+                .padding(.top, 6)
+            } label: {
+                Text("Technické údaje").font(.callout)
             }
-            LabeledContent("Argumenty") {
-                TextField("-y, název-balíčku, /cesta/projektu", text: argsBinding(index: index))
-                    .font(.system(.body, design: .monospaced))
-            }
-            LabeledContent("Prostředí") {
-                TextField("KEY=hodnota, DALŠÍ=hodnota", text: envBinding(index: index))
-                    .font(.system(.body, design: .monospaced))
-            }
-            statusRow(for: server.name)
         }
-        .padding(.vertical, 2)
+        .padding(14)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08)))
+    }
+
+    /// Popisek nad polem + pole + krátká nápověda pod ním. Vždy zarovnané vlevo –
+    /// žádné hodnoty plovoucí v pravém sloupci formuláře.
+    private func labeledField(label: String, hint: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.callout.weight(.medium))
+            TextField(placeholder, text: text)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.callout, design: .monospaced))
+                .accessibilityLabel(label)
+            Text(hint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder
-    private func statusRow(for name: String) -> some View {
-        if let status = viewModel.mcpStatuses.first(where: { $0.name == name }) {
-            if let error = status.error, !error.isEmpty {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange)
-            } else if !status.tools.isEmpty {
-                Label("Nástroje: \(status.tools.joined(separator: ", "))", systemImage: "hammer")
-                    .font(.caption).foregroundStyle(.secondary)
+    private func statusRow(for server: MCPServerConfig) -> some View {
+        let status = viewModel.mcpStatuses.first(where: { $0.name == server.name })
+        if let error = status?.error, !error.isEmpty {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+        } else if let tools = status?.tools, !tools.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Připojeno – \(tools.count) nástrojů", systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                DisclosureGroup(isExpanded: toolsIsExpanded(server.id)) {
+                    Text(tools.joined(separator: ", "))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 2)
+                } label: {
+                    Text("Názvy nástrojů").font(.caption)
+                }
+            }
+        } else if server.enabled {
+            Text("Zatím neotestováno. Po uložení a připojení se tu objeví, jestli server běží a kolik má nástrojů.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            Text("Vypnutý server chat nepoužije.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
+    }
+
+    private func techIsExpanded(_ id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { viewModel.expandedMCPTech.contains(id) },
+            set: { value in
+                if value { viewModel.expandedMCPTech.insert(id) } else { viewModel.expandedMCPTech.remove(id) }
+            }
+        )
+    }
+
+    private func toolsIsExpanded(_ id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { viewModel.expandedMCPTools.contains(id) },
+            set: { value in
+                if value { viewModel.expandedMCPTools.insert(id) } else { viewModel.expandedMCPTools.remove(id) }
+            }
+        )
     }
 
     private func binding<T>(_ index: Int, _ keyPath: WritableKeyPath<MCPServerConfig, T>) -> Binding<T> {

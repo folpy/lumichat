@@ -43,6 +43,23 @@ public struct MCPServerConfig: Codable, Equatable, Sendable, Identifiable {
         try container.encode(env, forKey: .env)
         try container.encode(enabled, forKey: .enabled)
     }
+
+    /// Přednastavený Chrome DevTools MCP (oficiální server od Googlu) – prohlížeč, stránky,
+    /// snapshoty, screenshoty, konzole. Spouští se přes npx; v Nastavení jdou argumenty upravit
+    /// (např. `--autoConnect` pro připojení k už běžícímu Chrome, `--headless`, `--browser-url=…`).
+    public static var chromeDevTools: MCPServerConfig {
+        MCPServerConfig(
+            name: "chrome-devtools",
+            command: "npx",
+            args: ["-y", "chrome-devtools-mcp@latest"],
+            enabled: true
+        )
+    }
+
+    /// Pozná přednastavený (nebo ručně přidaný) Chrome DevTools MCP server.
+    public var isChromeDevTools: Bool {
+        name == "chrome-devtools" || args.contains { $0.contains("chrome-devtools-mcp") }
+    }
 }
 
 public struct MCPConfigFile: Codable, Equatable, Sendable {
@@ -92,6 +109,12 @@ public struct MCPConfigFile: Codable, Equatable, Sendable {
     }
 
     public static func load(from fileURL: URL = defaultFileURL) -> MCPConfigFile {
+        // Konfigurace ještě nikdy nevznikla → nabídni aspoň Chrome DevTools MCP,
+        // ať chat umí prohlížeč rovnou bez ručního nastavování.
+        // (Jakmile soubor existuje – třeba po odebrání serveru v Nastavení – platí jeho obsah.)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return MCPConfigFile(servers: [.chromeDevTools])
+        }
         guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return MCPConfigFile() }
         return (try? JSONDecoder().decode(MCPConfigFile.self, from: data)) ?? MCPConfigFile()
     }
@@ -157,6 +180,32 @@ private final class LineBuffer: @unchecked Sendable {
     }
 }
 
+/// Sběrač stderr MCP serveru. Bez vypouštění by přeplněná roura server zasekla
+/// (npx/Chrome píšou na stderr hodně) a tail posledních řádků pomůže
+/// u „Testovat připojení“ ukázat příčinu selhání místo obecné hlášky.
+private final class StderrTail: @unchecked Sendable {
+    private var text = ""
+    private let lock = NSLock()
+    private let maxCharacters = 4000
+
+    func append(_ chunk: Data) {
+        let piece = String(decoding: chunk, as: UTF8.self)
+        lock.lock(); defer { lock.unlock() }
+        text += piece
+        if text.count > maxCharacters { text = String(text.suffix(maxCharacters)) }
+    }
+
+    var tail: String {
+        lock.lock(); defer { lock.unlock() }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        text = ""
+    }
+}
+
 public actor MCPClient: ToolExecuting {
     public let config: MCPServerConfig
     public private(set) var toolInfos: [MCPToolInfo] = []
@@ -164,11 +213,41 @@ public actor MCPClient: ToolExecuting {
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
+    private var stderrHandle: FileHandle?
     private var stdoutBuffer = LineBuffer()
+    private let stderrBuffer = StderrTail()
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
     private var nextID = 1
     private var started = false
     private let requestTimeout: TimeInterval
+
+    /// Adresáře, kde grafická aplikace spuštěná z Finderu `npx`/`node` nenajde –
+    /// její PATH od launchd je jen `/usr/bin:/bin:/usr/sbin:/sbin`, Homebrew chybí.
+    public static func extraExecutableDirectories() -> [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", home + "/.local/bin"]
+    }
+
+    /// PATH pro MCP proces: známé adresáře navíc + původní PATH aplikace, bez duplicit.
+    public static func pathDirectories(fromPath path: String?) -> [String] {
+        var directories = extraExecutableDirectories()
+        for entry in (path ?? "").split(separator: ":", omittingEmptySubsequences: true) {
+            let directory = String(entry)
+            if !directories.contains(directory) { directories.append(directory) }
+        }
+        return directories
+    }
+
+    /// Najde spustitelný soubor pro holé jméno příkazu (npx, node, python3…) v PATH adresářích.
+    public static func resolvedCommandURL(_ command: String, searchDirectories: [String]) -> URL? {
+        for directory in searchDirectories {
+            let candidate = (directory as NSString).appendingPathComponent(command)
+            if FileManager.default.isExecutableFile(atPath: candidate) {
+                return URL(fileURLWithPath: candidate)
+            }
+        }
+        return nil
+    }
 
     public init(config: MCPServerConfig, requestTimeout: TimeInterval = 120) {
         self.config = config
@@ -182,22 +261,30 @@ public actor MCPClient: ToolExecuting {
         if started, isRunning { return }
         let process = Process()
         let expandedCommand = (config.command as NSString).expandingTildeInPath
+        // Grafická aplikace má PATH jen ze systémových adresářů – holé `npx` by přes /usr/bin/env
+        // nenašla. Příkaz proto hledáme i v Homebrew a spol. a do prostředí serveru PATH doplníme.
+        let searchDirectories = Self.pathDirectories(fromPath: ProcessInfo.processInfo.environment["PATH"])
         if expandedCommand.contains("/") {
             process.executableURL = URL(fileURLWithPath: expandedCommand)
+            process.arguments = config.args
+        } else if let resolved = Self.resolvedCommandURL(expandedCommand, searchDirectories: searchDirectories) {
+            process.executableURL = resolved
             process.arguments = config.args
         } else {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             process.arguments = [expandedCommand] + config.args
         }
         var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = searchDirectories.joined(separator: ":")
         for (key, value) in config.env { environment[key] = value }
         process.environment = environment
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
-        process.standardError = Pipe()
+        process.standardError = stderrPipe
         process.terminationHandler = { [weak self] _ in
             Task { await self?.handleProcessExit() }
         }
@@ -210,6 +297,7 @@ public actor MCPClient: ToolExecuting {
         self.process = process
         stdinHandle = stdinPipe.fileHandleForWriting
         stdoutHandle = stdoutPipe.fileHandleForReading
+        stderrHandle = stderrPipe.fileHandleForReading
         started = true
 
         let buffer = stdoutBuffer
@@ -228,30 +316,54 @@ public actor MCPClient: ToolExecuting {
             }
         }
 
-        _ = try await request(
-            method: "initialize",
-            params: .object([
-                "protocolVersion": .string("2025-03-26"),
-                "capabilities": .object([:]),
-                "clientInfo": .object([
-                    "name": .string("Lumichat"),
-                    "version": .string("0.2.0"),
-                ]),
-            ])
-        )
-        await notify(method: "notifications/initialized", params: .object([:]))
+        let stderrBuffer = self.stderrBuffer
+        stderrBuffer.clear()
+        let errHandle = stderrPipe.fileHandleForReading
+        errHandle.readabilityHandler = { fileHandle in
+            let chunk = fileHandle.availableData
+            if chunk.isEmpty {
+                fileHandle.readabilityHandler = nil
+                return
+            }
+            stderrBuffer.append(chunk)
+        }
 
-        let listed = try await request(method: "tools/list", params: .object([:]))
-        toolInfos = Self.parseTools(listed)
+        do {
+            _ = try await request(
+                method: "initialize",
+                params: .object([
+                    "protocolVersion": .string("2025-03-26"),
+                    "capabilities": .object([:]),
+                    "clientInfo": .object([
+                        "name": .string("Lumichat"),
+                        "version": .string("0.2.0"),
+                    ]),
+                ])
+            )
+            await notify(method: "notifications/initialized", params: .object([:]))
+
+            let listed = try await request(method: "tools/list", params: .object([:]))
+            toolInfos = Self.parseTools(listed)
+        } catch {
+            // Příčina bývá na stderr serveru (chybějící npx, špatný balíček…) – přilep ji k chybě,
+            // ať ji uživatel vidí v Nastavení u „Testovat připojení“.
+            let tail = stderrBuffer.tail
+            if !tail.isEmpty {
+                throw MCPError.launchFailed("\(error.localizedDescription)\n\(tail)")
+            }
+            throw error
+        }
     }
 
     public func stop() {
         process?.terminationHandler = nil
         stdoutHandle?.readabilityHandler = nil
+        stderrHandle?.readabilityHandler = nil
         process?.terminate()
         process = nil
         stdinHandle = nil
         stdoutHandle = nil
+        stderrHandle = nil
         started = false
         failAllPending(with: MCPError.processExited)
     }
@@ -267,7 +379,7 @@ public actor MCPClient: ToolExecuting {
         }
     }
 
-    public func execute(_ call: ToolCall) async throws -> String {
+    public func execute(_ call: ToolCall) async throws -> ToolResult {
         if !isRunning { try await start() }
         let arguments = JSONValue(jsonString: call.arguments.isEmpty ? "{}" : call.arguments) ?? .object([:])
         let result = try await request(
@@ -277,21 +389,61 @@ public actor MCPClient: ToolExecuting {
                 "arguments": arguments,
             ])
         )
+        return try Self.parseCallResult(result, toolName: call.name)
+    }
+
+    /// Rozloží výsledek tools/call na text a obrázky. Obrázkové bloky (např. screenshot
+    /// z Chrome MCP: {type: "image", data: base64, mimeType: "image/jpeg"}) se vracejí
+    /// jako obrázky, aby je model dostal multimodálně – ne jako tuny base64 v textu.
+    static func parseCallResult(_ result: JSONValue, toolName: String) throws -> ToolResult {
         var texts: [String] = []
+        var images: [APIImageAttachment] = []
         if let content = result["content"]?.arrayValue {
             for item in content {
-                if let text = item["text"]?.stringValue { texts.append(text) }
+                switch item["type"]?.stringValue {
+                case "text":
+                    if let text = item["text"]?.stringValue { texts.append(text) }
+                case "image":
+                    if let data = item["data"]?.stringValue, !data.isEmpty {
+                        images.append(APIImageAttachment(
+                            mimeType: item["mimeType"]?.stringValue ?? "image/png",
+                            base64: data
+                        ))
+                    }
+                case "resource":
+                    if let text = item["resource"]?["text"]?.stringValue {
+                        texts.append(text)
+                    } else if let blob = item["resource"]?["blob"]?.stringValue, !blob.isEmpty {
+                        images.append(APIImageAttachment(
+                            mimeType: item["resource"]?["mimeType"]?.stringValue ?? "image/png",
+                            base64: blob
+                        ))
+                    }
+                default:
+                    break
+                }
             }
         }
-        let text = texts.joined(separator: "\n")
+
+        var text = texts.joined(separator: "\n")
         if result["isError"] == .bool(true) {
-            throw MCPError.toolError(text.isEmpty ? "Nástroj \(call.name) selhal." : text)
+            throw MCPError.toolError(text.isEmpty ? "Nástroj \(toolName) selhal." : text)
         }
-        if !text.isEmpty { return text }
-        if let structured = result["structuredContent"] {
-            return structured.encodedString()
+        if text.isEmpty {
+            if let structured = result["structuredContent"] {
+                text = structured.encodedString()
+            } else if !images.isEmpty {
+                text = "Obrázek z nástroje \(toolName) (screenshot je přiložený jako obrázek)."
+            } else {
+                text = result.encodedString()
+            }
         }
-        return result.encodedString()
+        // Velké výstupy (snapshot stránky, výpis z evaluate_script…) držíme v rozumné velikosti.
+        let limit = 200_000
+        if text.count > limit {
+            text = String(text.prefix(limit)) + "\n\n[… výsledek nástroje zkrácen …]"
+        }
+        return ToolResult(text: text, images: images)
     }
 
     // MARK: JSON-RPC
@@ -391,8 +543,25 @@ public actor MCPClient: ToolExecuting {
             return MCPToolInfo(
                 name: name,
                 description: tool["description"]?.stringValue,
-                inputSchema: schema
+                inputSchema: sanitizedSchema(schema)
             )
+        }
+    }
+
+    /// Odstraní `$schema` ze schémat nástrojů – část poskytovatelů (OpenAI-kompatibilní API)
+    /// ho ve function parameters odmítá, Chrome DevTools MCP ho do každého schématu vkládá.
+    static func sanitizedSchema(_ schema: JSONValue) -> JSONValue {
+        switch schema {
+        case .object(let dict):
+            var result: [String: JSONValue] = [:]
+            for (key, value) in dict where key != "$schema" {
+                result[key] = sanitizedSchema(value)
+            }
+            return .object(result)
+        case .array(let items):
+            return .array(items.map(sanitizedSchema))
+        default:
+            return schema
         }
     }
 }
@@ -475,7 +644,7 @@ public actor MCPToolRegistry: ToolExecuting {
         return definitions
     }
 
-    public func execute(_ call: ToolCall) async throws -> String {
+    public func execute(_ call: ToolCall) async throws -> ToolResult {
         guard let route = routing[call.name] ?? parseExposedName(call.name),
               let client = clients[route.server] else {
             throw MCPError.protocolError("Neznámý nástroj \(call.name).")

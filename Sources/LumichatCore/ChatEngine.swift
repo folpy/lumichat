@@ -1,9 +1,23 @@
 import Foundation
 
+/// Výsledek volání nástroje: text pro model a volitelné obrázky
+/// (např. screenshot z Chrome MCP – model ho dostane jako skutečný obrázek, ne base64 text).
+public struct ToolResult: Sendable, Equatable {
+    public var text: String
+    public var images: [APIImageAttachment]
+
+    public init(text: String, images: [APIImageAttachment] = []) {
+        self.text = text
+        self.images = images
+    }
+
+    public static func textOnly(_ text: String) -> ToolResult { ToolResult(text: text) }
+}
+
 /// Provedení volání nástroje (typicky MCP). Jádro nezná konkrétní implementaci.
 public protocol ToolExecuting: Sendable {
     func availableTools() async -> [ChatToolDefinition]
-    func execute(_ call: ToolCall) async throws -> String
+    func execute(_ call: ToolCall) async throws -> ToolResult
 }
 
 public enum EngineEvent: Sendable, Equatable {
@@ -11,7 +25,7 @@ public enum EngineEvent: Sendable, Equatable {
     case reasoningDelta(String)
     /// Asistent dokončil jednu zprávu (může obsahovat volání nástrojů).
     case assistantMessage(content: String, reasoning: String, toolCalls: [ToolCall])
-    case toolExecuted(call: ToolCall, result: String)
+    case toolExecuted(call: ToolCall, result: ToolResult)
     case toolDenied(call: ToolCall)
     case finished
 }
@@ -102,13 +116,25 @@ public struct ChatEngine: Sendable {
                             let approved = await approval(call)
                             if approved {
                                 do {
-                                    let result = try await tools.execute(call)
+                                    let rawResult = try await tools.execute(call)
+                                    // DeepSeek obrázky nepřijímá – screenshot by další požadavek shodil chybou.
+                                    let result = provider == .deepSeek && !rawResult.images.isEmpty
+                                        ? ToolResult(
+                                            text: rawResult.text + "\n[Obrázek z nástroje \(call.name) – tento poskytovatel obrázky nepřijímá, takže se neposlal.]",
+                                            images: []
+                                        )
+                                        : rawResult
                                     continuation.yield(.toolExecuted(call: call, result: result))
-                                    apiMessages.append(APIMessage(role: .tool, content: result, toolCallId: call.id))
+                                    apiMessages.append(APIMessage(
+                                        role: .tool,
+                                        content: result.text,
+                                        toolCallId: call.id,
+                                        imageAttachments: result.images
+                                    ))
                                 } catch {
-                                    let result = "Chyba nástroje \(call.name): \(error.localizedDescription)"
+                                    let result = ToolResult.textOnly("Chyba nástroje \(call.name): \(error.localizedDescription)")
                                     continuation.yield(.toolExecuted(call: call, result: result))
-                                    apiMessages.append(APIMessage(role: .tool, content: result, toolCallId: call.id))
+                                    apiMessages.append(APIMessage(role: .tool, content: result.text, toolCallId: call.id))
                                 }
                             } else {
                                 continuation.yield(.toolDenied(call: call))

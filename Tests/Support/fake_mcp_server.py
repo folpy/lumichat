@@ -45,6 +45,13 @@ def main():
                             "properties": {"text": {"type": "string"}},
                             "required": ["text"],
                         },
+                    }, {
+                        "name": "echo_image",
+                        "description": "Vrátí text a malý PNG obrázek (jako screenshot z Chrome MCP)",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {},
+                        },
                     }]
                 },
             })
@@ -52,14 +59,29 @@ def main():
             params = req.get("params", {})
             args = params.get("arguments", {})
             text = args.get("text", "")
-            send({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [{"type": "text", "text": f"echo:{text}"}],
-                    "isError": False,
-                },
-            })
+            if params.get("name") == "echo_image":
+                # 1x1 průhledné PNG – stejný tvar odpovědi jako screenshot z Chrome MCP.
+                send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [
+                            {"type": "text", "text": "tady je obrázek"},
+                            {"type": "image", "mimeType": "image/png",
+                             "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="},
+                        ],
+                        "isError": False,
+                    },
+                })
+            else:
+                send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"echo:{text}"}],
+                        "isError": False,
+                    },
+                })
         elif req_id is not None:
             send({
                 "jsonrpc": "2.0",

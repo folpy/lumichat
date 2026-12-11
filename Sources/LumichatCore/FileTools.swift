@@ -58,7 +58,7 @@ public actor FileToolExecutor: ToolExecuting {
         ]
     }
 
-    public func execute(_ call: ToolCall) async throws -> String {
+    public func execute(_ call: ToolCall) async throws -> ToolResult {
         let args = JSONValue(jsonString: call.arguments) ?? .object([:])
         switch call.name {
         case Self.writeToolName:
@@ -66,15 +66,15 @@ public actor FileToolExecutor: ToolExecuting {
                   let content = args["content"]?.stringValue else {
                 throw MCPError.toolError("write_file: chybí path nebo content.")
             }
-            return try writeFile(path: path, content: content)
+            return .textOnly(try writeFile(path: path, content: content))
         case Self.readToolName:
             guard let path = args["path"]?.stringValue, !path.isEmpty else {
                 throw MCPError.toolError("read_file: chybí path.")
             }
-            return try readFile(path: path)
+            return .textOnly(try readFile(path: path))
         case Self.listToolName:
             let path = args["path"]?.stringValue ?? ""
-            return try listDirectory(path: path.isEmpty ? allowedRoots[0].path : path)
+            return .textOnly(try listDirectory(path: path.isEmpty ? allowedRoots[0].path : path))
         default:
             throw MCPError.toolError("Neznámý vestavěný nástroj \(call.name).")
         }
@@ -177,7 +177,7 @@ public actor CompositeToolExecutor: ToolExecuting {
         return result
     }
 
-    public func execute(_ call: ToolCall) async throws -> String {
+    public func execute(_ call: ToolCall) async throws -> ToolResult {
         for executor in executors {
             let tools = await executor.availableTools()
             if tools.contains(where: { $0.name == call.name }) {

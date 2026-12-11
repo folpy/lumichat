@@ -46,7 +46,7 @@ public actor QuestionToolExecutor: ToolExecuting {
         ]
     }
 
-    public func execute(_ call: ToolCall) async throws -> String {
+    public func execute(_ call: ToolCall) async throws -> ToolResult {
         let args = JSONValue(jsonString: call.arguments) ?? .object([:])
         guard let rawQuestion = args["question"]?.stringValue,
               !rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -65,8 +65,8 @@ public actor QuestionToolExecutor: ToolExecuting {
 
         guard let answer = await ask(QuestionRequest(question: question, options: options)),
               !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return "Uživatel na otázku neodpověděl (přeskočil ji). Pokračuj bez odpovědi, nebo se případně zeptej jinak v běžné textové zprávě."
+            return .textOnly("Uživatel na otázku neodpověděl (přeskočil ji). Pokračuj bez odpovědi, nebo se případně zeptej jinak v běžné textové zprávě.")
         }
-        return "Odpověď uživatele na otázku „\(question)“:\n\(answer.trimmingCharacters(in: .whitespacesAndNewlines))"
+        return .textOnly("Odpověď uživatele na otázku „\(question)“:\n\(answer.trimmingCharacters(in: .whitespacesAndNewlines))")
     }
 }
