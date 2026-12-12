@@ -404,8 +404,7 @@ struct ChatView: View {
                             }
                         }
                         .padding(20)
-                        .frame(maxWidth: 820, alignment: .leading)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             GeometryReader { geo in
                                 Color.clear.preference(

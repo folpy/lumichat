@@ -181,11 +181,21 @@ private struct CodeBlockView: View {
                 }
                 .buttonStyle(.borderless)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
+            // Bloky „text“ jsou próza (zadání ke zkopírování) – zalomit je na šířku
+            // okna, aby dlouhé řádky nebyly useknuté za vodorovným posuvníkem.
+            // Skutečný kód dál posouvá vodorovně, zalomení by rozbilo zarovnání.
+            if language?.lowercased() == "text" {
                 Text(code)
                     .font(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(code)
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .padding(10)
