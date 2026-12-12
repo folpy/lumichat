@@ -869,6 +869,54 @@ final class ChatViewModel {
         attachmentStore.data(for: attachment)
     }
 
+    // Miniatury příloh v zobrazované velikosti + cache: plné bitmapy z NSImage(data:)
+    // (screenshoty až 2048 px ≈ 12 MB dekódovaného obrázku na kus) držely v paměti zbytečně
+    // moc a data se navíc četla z disku při každém překreslení zprávy. Cache má limit
+    // a systém ji při nedostatku paměti sám vyprázdní.
+    private let thumbnailCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 256
+        return cache
+    }()
+
+    func attachmentThumbnail(for attachment: StoredAttachment, maxPixelSize: CGFloat) -> NSImage? {
+        thumbnail(forKey: "\(attachment.id.uuidString)-\(Int(maxPixelSize))",
+                  maxPixelSize: maxPixelSize) {
+            attachmentStore.data(for: attachment)
+        }
+    }
+
+    func pendingAttachmentThumbnail(for attachment: PendingAttachment, maxPixelSize: CGFloat) -> NSImage? {
+        thumbnail(forKey: "pending-\(attachment.id.uuidString)-\(Int(maxPixelSize))",
+                  maxPixelSize: maxPixelSize) {
+            attachment.imageData
+        }
+    }
+
+    private func thumbnail(forKey key: String, maxPixelSize: CGFloat, loadData: () -> Data?) -> NSImage? {
+        let cacheKey = key as NSString
+        if let cached = thumbnailCache.object(forKey: cacheKey) { return cached }
+        guard let data = loadData(),
+              let image = Self.downsampledImage(data: data, maxPixelSize: maxPixelSize) else { return nil }
+        let cost = Int(image.size.width * image.size.height * 4)
+        thumbnailCache.setObject(image, forKey: cacheKey, cost: cost)
+        return image
+    }
+
+    /// Zmenší obrázek rovnou při dekódování na nejvýš maxPixelSize – plná bitmapa nikdy nevznikne.
+    nonisolated static func downsampledImage(data: Data, maxPixelSize: CGFloat) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelSize),
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as CFDictionary) else {
+            return NSImage(data: data)
+        }
+        return NSImage(cgImage: thumb, size: NSSize(width: thumb.width, height: thumb.height))
+    }
+
     func removeComposerAttachment(id: UUID) {
         composerAttachments.removeAll { $0.id == id }
     }

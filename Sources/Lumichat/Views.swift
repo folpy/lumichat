@@ -733,7 +733,8 @@ struct ChatView: View {
 
     @ViewBuilder
     private func pendingThumbnail(_ attachment: PendingAttachment) -> some View {
-        if let data = attachment.imageData, let image = NSImage(data: data) {
+        // 56pt na Retině = 112 px; rezerva na větší měřítko okna.
+        if let image = viewModel.pendingAttachmentThumbnail(for: attachment, maxPixelSize: 224) {
             Image(nsImage: image)
                 .resizable()
                 .scaledToFill()
@@ -1111,9 +1112,9 @@ struct MessageRowView: View {
 
     @ViewBuilder
     private func storedAttachmentView(_ attachment: StoredAttachment) -> some View {
+        // Rámeček je nejvýš 360×300 pt → 720 px na Retině bohatě stačí, plných 2048 px je zbytečných.
         if attachment.mimeType.hasPrefix("image/"),
-           let data = viewModel.attachmentData(for: attachment),
-           let image = NSImage(data: data) {
+           let image = viewModel.attachmentThumbnail(for: attachment, maxPixelSize: 720) {
             Image(nsImage: image)
                 .resizable()
                 .scaledToFit()

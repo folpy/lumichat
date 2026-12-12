@@ -49,7 +49,8 @@ public final class JSONConversationStore: ConversationStoring, @unchecked Sendab
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // Bez prettyPrinted: ukládá se při každém kroku běhu, kompaktní JSON je menší a rychlejší.
+        encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(conversations)
         try data.write(to: fileURL, options: [.atomic])
     }
