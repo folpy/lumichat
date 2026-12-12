@@ -450,6 +450,37 @@ final class ChatViewModel {
         mcpStatuses = results.map { MCPServerStatus(name: $0.server, tools: $0.tools.map(\.name), error: $0.error) }
     }
 
+    func addChromeDevToolsMCP() {
+        guard !mcpConfigDraft.servers.contains(where: \.isChromeDevTools) else { return }
+        mcpConfigDraft.chromeDevToolsRemoved = false
+        mcpConfigDraft.servers.append(.chromeDevTools)
+    }
+
+    func addCustomMCPServer() {
+        let name = MCPConfigFile.uniqueServerName(
+            base: "nový-server",
+            existingNames: mcpConfigDraft.servers.map(\.name)
+        )
+        mcpConfigDraft.servers.append(MCPServerConfig(
+            name: name,
+            command: "npx",
+            args: ["-y", "package-name"],
+            enabled: false
+        ))
+    }
+
+    /// Odebrání podle ID (ne pozice) – karty v Nastavení jsou na ID vázané,
+    /// odebrání jiného serveru nesmí posunout vazby ostatních karet.
+    func removeMCPServer(id: UUID) {
+        guard let index = mcpConfigDraft.servers.firstIndex(where: { $0.id == id }) else { return }
+        if mcpConfigDraft.servers[index].isChromeDevTools {
+            mcpConfigDraft.chromeDevToolsRemoved = true
+        }
+        mcpConfigDraft.servers.remove(at: index)
+        expandedMCPTech.remove(id)
+        expandedMCPTools.remove(id)
+    }
+
     // MARK: - Odeslání zprávy
 
     func send() {

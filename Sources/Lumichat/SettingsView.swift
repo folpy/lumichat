@@ -382,7 +382,7 @@ private struct MCPTab: View {
                 }
 
                 if viewModel.mcpConfigDraft.servers.isEmpty {
-                    Text("Zatím žádný MCP server. Přidej Chrome tlačítkem níže, nebo vlastní server – běžné nastavení obstará předvolba a technické údaje najdeš schované přímo v kartě serveru.")
+                    Text("Zatím žádný MCP server. Chrome DevTools MCP se přidá sám, když systém najde nainstalovaný Chrome a npx – jinak ho přidej tlačítkem níže, nebo přidej vlastní server. Běžné nastavení obstará předvolba a technické údaje najdeš schované přímo v kartě serveru.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -390,25 +390,22 @@ private struct MCPTab: View {
                         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                ForEach(Array(viewModel.mcpConfigDraft.servers.enumerated()), id: \.offset) { index, server in
-                    serverCard(index: index, server: server)
+                // Identita podle ID serveru, ne pozice v seznamu – pozicové vazby
+                // při přidání/odebrání serveru sahaly po neexistující položce a aplikace spadla.
+                ForEach(viewModel.mcpConfigDraft.servers) { server in
+                    serverCard(server: server)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         if !viewModel.mcpConfigDraft.servers.contains(where: \.isChromeDevTools) {
                             Button {
-                                viewModel.mcpConfigDraft.servers.append(.chromeDevTools)
+                                viewModel.addChromeDevToolsMCP()
                             } label: { Label("Přidat Chrome (prohlížeč)", systemImage: "safari") }
                                 .help("Oficiální Chrome DevTools MCP od Googlu – chat pak umí otevírat stránky, klikat, vyplňovat formuláře a dělat screenshoty")
                         }
                         Button {
-                            viewModel.mcpConfigDraft.servers.append(MCPServerConfig(
-                                name: "nový-server",
-                                command: "npx",
-                                args: ["-y", "package-name"],
-                                enabled: false
-                            ))
+                            viewModel.addCustomMCPServer()
                         } label: { Label("Přidat vlastní server", systemImage: "plus") }
                         Spacer()
                     }
@@ -449,7 +446,7 @@ private struct MCPTab: View {
         }
     }
 
-    private func serverCard(index: Int, server: MCPServerConfig) -> some View {
+    private func serverCard(server: MCPServerConfig) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: server.isChromeDevTools ? "safari" : "server.rack")
@@ -457,7 +454,7 @@ private struct MCPTab: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    TextField("Název serveru", text: binding(index, \.name))
+                    TextField("Název serveru", text: binding(server.id, \.name, default: ""))
                         .textFieldStyle(.plain)
                         .font(.callout.weight(.semibold))
                         .accessibilityLabel("Název serveru")
@@ -468,7 +465,7 @@ private struct MCPTab: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Toggle("", isOn: binding(index, \.enabled))
+                Toggle("", isOn: binding(server.id, \.enabled, default: false))
                     .labelsHidden()
                     .help(server.enabled ? "Server je zapnutý" : "Server je vypnutý")
                 Text(server.enabled ? "Zapnuto" : "Vypnuto")
@@ -476,7 +473,7 @@ private struct MCPTab: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 52, alignment: .leading)
                 Button(role: .destructive) {
-                    viewModel.mcpConfigDraft.servers.remove(at: index)
+                    viewModel.removeMCPServer(id: server.id)
                 } label: { Image(systemName: "trash") }
                 .buttonStyle(.borderless)
                 .help("Odebrat server")
@@ -491,7 +488,7 @@ private struct MCPTab: View {
                         label: "Příkaz ke spuštění",
                         hint: "Program, který server spustí – např. npx nebo python3, případně úplná cesta k programu.",
                         placeholder: "npx",
-                        text: binding(index, \.command)
+                        text: binding(server.id, \.command, default: "")
                     )
                     labeledField(
                         label: "Argumenty",
@@ -499,13 +496,13 @@ private struct MCPTab: View {
                             ? "Oddělené čárkou. Volitelně můžeš přidat --autoConnect (použije už běžící Chrome) nebo --headless (bez okna)."
                             : "Oddělené čárkou, např. -y, název-balíčku.",
                         placeholder: server.isChromeDevTools ? "-y, chrome-devtools-mcp@latest" : "-y, název-balíčku",
-                        text: argsBinding(index: index)
+                        text: argsBinding(serverID: server.id)
                     )
                     labeledField(
                         label: "Další nastavení (prostředí)",
                         hint: "Jen když server vyžaduje klíče nebo jiné proměnné. Formát: KLÍČ=hodnota, oddělené čárkou.",
                         placeholder: "API_KLÍČ=tvoje-hodnota",
-                        text: envBinding(index: index)
+                        text: envBinding(serverID: server.id)
                     )
                 }
                 .padding(.top, 6)
@@ -590,17 +587,28 @@ private struct MCPTab: View {
         )
     }
 
-    private func binding<T>(_ index: Int, _ keyPath: WritableKeyPath<MCPServerConfig, T>) -> Binding<T> {
+    // Vazby podle ID serveru: server se při každém přístupu dohledá čerstvě,
+    // takže aktualizace karty odebraného/přidaného serveru nesáhne mimo seznam
+    // (dřívější vazba na pozici při změně seznamu způsobovala pád aplikace).
+    private func binding<T>(_ serverID: UUID, _ keyPath: WritableKeyPath<MCPServerConfig, T>, default defaultValue: T) -> Binding<T> {
         Binding(
-            get: { viewModel.mcpConfigDraft.servers[index][keyPath: keyPath] },
-            set: { viewModel.mcpConfigDraft.servers[index][keyPath: keyPath] = $0 }
+            get: {
+                viewModel.mcpConfigDraft.servers.first(where: { $0.id == serverID })?[keyPath: keyPath] ?? defaultValue
+            },
+            set: { value in
+                guard let index = viewModel.mcpConfigDraft.servers.firstIndex(where: { $0.id == serverID }) else { return }
+                viewModel.mcpConfigDraft.servers[index][keyPath: keyPath] = value
+            }
         )
     }
 
-    private func argsBinding(index: Int) -> Binding<String> {
+    private func argsBinding(serverID: UUID) -> Binding<String> {
         Binding(
-            get: { viewModel.mcpConfigDraft.servers[index].args.joined(separator: ", ") },
+            get: {
+                viewModel.mcpConfigDraft.servers.first(where: { $0.id == serverID })?.args.joined(separator: ", ") ?? ""
+            },
             set: { value in
+                guard let index = viewModel.mcpConfigDraft.servers.firstIndex(where: { $0.id == serverID }) else { return }
                 viewModel.mcpConfigDraft.servers[index].args = value
                     .split(separator: ",", omittingEmptySubsequences: true)
                     .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -609,15 +617,16 @@ private struct MCPTab: View {
         )
     }
 
-    private func envBinding(index: Int) -> Binding<String> {
+    private func envBinding(serverID: UUID) -> Binding<String> {
         Binding(
             get: {
-                viewModel.mcpConfigDraft.servers[index].env
+                (viewModel.mcpConfigDraft.servers.first(where: { $0.id == serverID })?.env ?? [:])
                     .sorted { $0.key < $1.key }
                     .map { "\($0.key)=\($0.value)" }
                     .joined(separator: ", ")
             },
             set: { value in
+                guard let index = viewModel.mcpConfigDraft.servers.firstIndex(where: { $0.id == serverID }) else { return }
                 var env: [String: String] = [:]
                 for pair in value.split(separator: ",", omittingEmptySubsequences: true) {
                     let parts = pair.split(separator: "=", maxSplits: 1)

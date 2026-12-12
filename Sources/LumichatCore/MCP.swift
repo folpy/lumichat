@@ -64,11 +64,18 @@ public struct MCPServerConfig: Codable, Equatable, Sendable, Identifiable {
 
 public struct MCPConfigFile: Codable, Equatable, Sendable {
     public var servers: [MCPServerConfig]
-    public init(servers: [MCPServerConfig] = []) { self.servers = servers }
+    /// Uživatel Chrome DevTools MCP v Nastavení výslovně odebral – pak se automaticky
+    /// nedosazuje zpět, i když ho systém detekuje. (Vypnutí přepínačem sem nepatří.)
+    public var chromeDevToolsRemoved: Bool
+    public init(servers: [MCPServerConfig] = [], chromeDevToolsRemoved: Bool = false) {
+        self.servers = servers
+        self.chromeDevToolsRemoved = chromeDevToolsRemoved
+    }
 
     /// Podporuje i formát Claude Desktop: {"mcpServers": {"nazev": {"command": "...", "args": [...]}}}
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        chromeDevToolsRemoved = try container.decodeIfPresent(Bool.self, forKey: .chromeDevToolsRemoved) ?? false
         if let servers = try container.decodeIfPresent([MCPServerConfig].self, forKey: .servers) {
             self.servers = servers
             return
@@ -91,9 +98,68 @@ public struct MCPConfigFile: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(servers, forKey: .servers)
+        if chromeDevToolsRemoved {
+            try container.encode(true, forKey: .chromeDevToolsRemoved)
+        }
     }
 
-    enum CodingKeys: String, CodingKey { case servers, mcpServers }
+    enum CodingKeys: String, CodingKey { case servers, mcpServers, chromeDevToolsRemoved }
+
+    /// Jedinečné jméno pro nový server – duplicitní jména shazovala párování serverů
+    /// v registru (klient i nástroje se podle jména přepisovaly).
+    public static func uniqueServerName(base: String, existingNames: [String]) -> String {
+        let taken = Set(existingNames)
+        var candidate = base
+        var suffix = 2
+        while taken.contains(candidate) {
+            candidate = "\(base)-\(suffix)"
+            suffix += 1
+        }
+        return candidate
+    }
+
+    /// Zajistí jedinečná ID a jména serverů (ručně editovaný/duplicitní config nesmí
+    /// rozbít párování v registru ani identity karet v Nastavení).
+    public mutating func normalize() {
+        var seenIDs: Set<UUID> = []
+        var usedNames: [String] = []
+        for index in servers.indices {
+            if seenIDs.contains(servers[index].id) {
+                servers[index].id = UUID()
+            }
+            seenIDs.insert(servers[index].id)
+            let trimmed = servers[index].name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let unique = Self.uniqueServerName(
+                base: trimmed.isEmpty ? "server" : trimmed,
+                existingNames: usedNames
+            )
+            servers[index].name = unique
+            usedNames.append(unique)
+        }
+    }
+
+    /// Známé umístění aplikace Google Chrome – podle nich se Chrome DevTools MCP
+    /// nabízí automaticky, když ho systém detekuje.
+    public static var chromeApplicationURLs: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return [
+            URL(fileURLWithPath: "/Applications/Google Chrome.app"),
+            home.appendingPathComponent("Applications/Google Chrome.app"),
+        ]
+    }
+
+    public static func isChromeInstalled(at candidateURLs: [URL] = chromeApplicationURLs) -> Bool {
+        candidateURLs.contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Chrome DevTools MCP je automaticky dostupný, když je nainstalovaný Chrome
+    /// a je dostupné `npx` (přes něj se server spouští; grafická aplikace ho hledá
+    /// i v Homebrew/nvm cestách, ne jen v launchd PATH).
+    public static func isChromeDevToolsAvailable() -> Bool {
+        guard isChromeInstalled() else { return false }
+        let directories = MCPClient.pathDirectories(fromPath: ProcessInfo.processInfo.environment["PATH"])
+        return MCPClient.resolvedCommandURL("npx", searchDirectories: directories) != nil
+    }
 
     private struct ClaudeServer: Decodable {
         let command: String
@@ -108,15 +174,25 @@ public struct MCPConfigFile: Codable, Equatable, Sendable {
         return support.appendingPathComponent("Lumichat/mcp.json")
     }
 
-    public static func load(from fileURL: URL = defaultFileURL) -> MCPConfigFile {
-        // Konfigurace ještě nikdy nevznikla → nabídni aspoň Chrome DevTools MCP,
-        // ať chat umí prohlížeč rovnou bez ručního nastavování.
-        // (Jakmile soubor existuje – třeba po odebrání serveru v Nastavení – platí jeho obsah.)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return MCPConfigFile(servers: [.chromeDevTools])
+    /// Efektivní konfigurace: uložené servery + automaticky dosazený Chrome DevTools MCP,
+    /// když ho systém detekuje (nainstalovaný Chrome + npx) a uživatel ho výslovně
+    /// neodebral. Nemusí se tak přidávat ručně ani po uložení vlastního serveru.
+    /// `chromeDevToolsAvailable` je jen pro testy – nil = skutečná detekce systému.
+    public static func load(from fileURL: URL = defaultFileURL, chromeDevToolsAvailable: Bool? = nil) -> MCPConfigFile {
+        let available = chromeDevToolsAvailable ?? isChromeDevToolsAvailable()
+        var config: MCPConfigFile
+        if let data = try? Data(contentsOf: fileURL), !data.isEmpty,
+           let decoded = try? JSONDecoder().decode(MCPConfigFile.self, from: data) {
+            config = decoded
+        } else {
+            config = MCPConfigFile()
         }
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return MCPConfigFile() }
-        return (try? JSONDecoder().decode(MCPConfigFile.self, from: data)) ?? MCPConfigFile()
+        config.normalize()
+        if available, !config.chromeDevToolsRemoved,
+           !config.servers.contains(where: \.isChromeDevTools) {
+            config.servers.append(.chromeDevTools)
+        }
+        return config
     }
 
     public func save(to fileURL: URL = defaultFileURL) throws {
@@ -225,7 +301,15 @@ public actor MCPClient: ToolExecuting {
     /// její PATH od launchd je jen `/usr/bin:/bin:/usr/sbin:/sbin`, Homebrew chybí.
     public static func extraExecutableDirectories() -> [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", home + "/.local/bin"]
+        var directories = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", home + "/.local/bin"]
+        // Node přes nvm: verze sídlí v ~/.nvm/versions/node/<verze>/bin.
+        let nvmNodeDirectory = home + "/.nvm/versions/node"
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmNodeDirectory) {
+            for version in versions.sorted() {
+                directories.append(nvmNodeDirectory + "/" + version + "/bin")
+            }
+        }
+        return directories
     }
 
     /// PATH pro MCP proces: známé adresáře navíc + původní PATH aplikace, bez duplicit.
@@ -258,6 +342,9 @@ public actor MCPClient: ToolExecuting {
 
     /// Spustí proces, provede initialize handshake a načte seznam nástrojů.
     public func start() async throws {
+        // Zápis do roury serveru, který právě umřel, jinak aplikaci zabije SIGPIPE
+        // místo chyby zachycené jako výjimka z FileHandle.write.
+        signal(SIGPIPE, SIG_IGN)
         if started, isRunning { return }
         let process = Process()
         let expandedCommand = (config.command as NSString).expandingTildeInPath
@@ -581,13 +668,22 @@ public actor MCPToolRegistry: ToolExecuting {
     public private(set) var lastErrors: [String: String] = [:]
 
     public init(configs: [MCPServerConfig]) {
-        self.configs = configs.filter { $0.enabled }
+        self.configs = Self.enabledNormalized(configs)
     }
 
     public func update(configs: [MCPServerConfig]) async {
         await stopAll()
-        self.configs = configs.filter { $0.enabled }
+        self.configs = Self.enabledNormalized(configs)
         started = false
+    }
+
+    /// Registr páruje klienty podle jména serveru – duplicitní jména by se přepsala
+    /// a předchozí server by běžel dál sirotkem. Normalizace zde je poslední pojistka
+    /// pro konfigurace mimo load() (ruční volání registru).
+    private static func enabledNormalized(_ servers: [MCPServerConfig]) -> [MCPServerConfig] {
+        var file = MCPConfigFile(servers: servers)
+        file.normalize()
+        return file.servers.filter { $0.enabled }
     }
 
     /// Jméno nástroje exponované modelu: "<server>__<tool>".

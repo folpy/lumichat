@@ -100,6 +100,7 @@ public enum TestCases {
         results.append(testConversationStore())
         results.append(await testLiveMCPServer())
         results.append(await testMCPConcurrentStart())
+        results.append(await testMCPDuplicateServerNames())
         results.append(await testWebTools())
         results.append(testMultimodalEncoding())
         results.append(testAttachmentStore())
@@ -327,14 +328,54 @@ public enum TestCases {
         let url = dir.appendingPathComponent("mcp.json")
         let config = MCPConfigFile(servers: [MCPServerConfig(name: "echo", command: "python3", args: ["s.py"])])
         try? config.save(to: url)
-        checker.expectEqual(MCPConfigFile.load(from: url), config, "MCP config round-trip na disk")
+        checker.expectEqual(MCPConfigFile.load(from: url, chromeDevToolsAvailable: false), config, "MCP config round-trip na disk")
 
-        // Bez souboru se nabídne přednastavený Chrome DevTools MCP (chat pak umí prohlížeč rovnou).
-        let missing = MCPConfigFile.load(from: dir.appendingPathComponent("zadny/mcp.json"))
+        // Bez souboru se nabídne přednastavený Chrome DevTools MCP (chat pak umí prohlížeč rovnou),
+        // když ho systém detekuje; bez detekce zůstane seznam prázdný.
+        let missing = MCPConfigFile.load(from: dir.appendingPathComponent("zadny/mcp.json"), chromeDevToolsAvailable: true)
         checker.expectEqual(missing.servers.count, 1, "chybějící config – jeden výchozí server")
         checker.expectEqual(missing.servers.first?.isChromeDevTools, true, "výchozí server je Chrome DevTools MCP")
         checker.expectEqual(missing.servers.first?.command, "npx", "Chrome MCP běží přes npx")
         checker.expectEqual(missing.servers.first?.enabled, true, "Chrome MCP je ve výchozím stavu zapnutý")
+        let missingUndetected = MCPConfigFile.load(from: dir.appendingPathComponent("zadny/mcp.json"), chromeDevToolsAvailable: false)
+        checker.expectEqual(missingUndetected.servers.count, 0, "chybějící config bez detekce Chrome – žádný server")
+
+        // Uložený vlastní server Chrome automaticky doplní, když je detekovaný –
+        // a když ho uživatel výslovně odebral (příznak v configu), tak ne.
+        let injected = MCPConfigFile.load(from: url, chromeDevToolsAvailable: true)
+        checker.expectEqual(injected.servers.count, 2, "detekce Chrome – dosazen vedle vlastního serveru")
+        checker.expectEqual(injected.servers.last?.isChromeDevTools, true, "dosazený server je Chrome DevTools MCP")
+        let removedURL = dir.appendingPathComponent("removed/mcp.json")
+        let removedConfig = MCPConfigFile(servers: [config.servers[0]], chromeDevToolsRemoved: true)
+        try? removedConfig.save(to: removedURL)
+        checker.expectEqual(MCPConfigFile.load(from: removedURL, chromeDevToolsAvailable: false), removedConfig, "příznak odebraného Chrome – round-trip na disk")
+        let loadedRemoved = MCPConfigFile.load(from: removedURL, chromeDevToolsAvailable: true)
+        checker.expectEqual(loadedRemoved.servers.count, 1, "odebraný Chrome se po detekci sám nedosadí")
+        checker.expect(!loadedRemoved.servers.contains(where: \.isChromeDevTools), "odebraný Chrome v seznamu chybí")
+
+        // Duplicitní jména ani ID ze souboru nesmí rozbít párování serverů.
+        let fixedID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let duplicatedURL = dir.appendingPathComponent("duplicates/mcp.json")
+        try? MCPConfigFile(servers: [
+            MCPServerConfig(id: fixedID, name: "echo", command: "python3"),
+            MCPServerConfig(id: fixedID, name: "echo", command: "python3"),
+        ]).save(to: duplicatedURL)
+        let loadedDuplicated = MCPConfigFile.load(from: duplicatedURL, chromeDevToolsAvailable: false)
+        checker.expectEqual(loadedDuplicated.servers.map(\.name), ["echo", "echo-2"], "duplicitní jména se při načtení rozliší")
+        checker.expectEqual(Set(loadedDuplicated.servers.map(\.id)).count, 2, "duplicitní ID se při načtení nahradí")
+
+        checker.expectEqual(MCPConfigFile.uniqueServerName(base: "nový-server", existingNames: []), "nový-server", "jedinečné jméno – základ")
+        checker.expectEqual(
+            MCPConfigFile.uniqueServerName(base: "nový-server", existingNames: ["nový-server", "nový-server-2"]),
+            "nový-server-3",
+            "jedinečné jméno – další volná přípona"
+        )
+
+        // Detekce nainstalovaného Chrome podle známých umístění aplikace.
+        let fakeChromeURL = dir.appendingPathComponent("fake-home/Applications/Google Chrome.app", isDirectory: true)
+        try? FileManager.default.createDirectory(at: fakeChromeURL, withIntermediateDirectories: true)
+        checker.expect(MCPConfigFile.isChromeInstalled(at: [fakeChromeURL]), "detekce Chrome – nalezen v kandidátní cestě")
+        checker.expect(!MCPConfigFile.isChromeInstalled(at: [dir.appendingPathComponent("nikde/Google Chrome.app")]), "detekce Chrome – nenalezen")
 
         // PATH pro grafické aplikace: Homebrew adresáře se doplňují před systémové PATH.
         let directories = MCPClient.pathDirectories(fromPath: "/usr/bin:/bin")
@@ -467,6 +508,18 @@ public enum TestCases {
         checker.expectEqual(definitionNames, ["fake__echo", "fake__echo_image"], "souběžné availableTools vrátily nástroje, ne prázdno: \(definitionNames)")
         await registry.stopAll()
         return TestResult(name: "Souběžný start MCP serverů (čeká na doběhnutí)", failures: checker.failures)
+    }
+
+    static func testMCPDuplicateServerNames() async -> TestResult {
+        var checker = Checker()
+        // Dva servery se stejným jménem by se v registru přepsaly a jeden by běžel sirotkem.
+        let registry = MCPToolRegistry(configs: [
+            MCPServerConfig(name: "echo", command: "python3", args: ["a.py"]),
+            MCPServerConfig(name: "echo", command: "python3", args: ["b.py"]),
+        ])
+        let status = await registry.status()
+        checker.expectEqual(status.map(\.server), ["echo", "echo-2"], "registr rozliší duplicitní jména serverů: \(status.map(\.server))")
+        return TestResult(name: "MCP registr – duplicitní jména serverů", failures: checker.failures)
     }
 
     static func testWebTools() async -> TestResult {
