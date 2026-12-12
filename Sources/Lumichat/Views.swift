@@ -1017,7 +1017,7 @@ struct MessageRowView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
-                        MarkdownTextView(markdown: message.content)
+                        MarkdownTextView(markdown: message.content).equatable()
                         HStack {
                             Spacer()
                             Button {

@@ -6,8 +6,17 @@ import LumichatCore
 
 /// Vykresluje bloky z MarkdownParseru. Inline formátování (**tučné**, `kód`, [odkaz](url), *kurzíva*)
 /// se převádí na AttributedString bez dalších závislostí.
-struct MarkdownTextView: View {
+/// Equatable podle obsahu: při pouhé změně velikosti okna (animace sidebaru)
+/// SwiftUI tělo přeskočí a znovu jen rozloží text, místo aby markdown parsovalo
+/// pro každou viditelnou zprávu v každém snímku animace.
+struct MarkdownTextView: View, Equatable {
     let markdown: String
+
+    static func == (lhs: MarkdownTextView, rhs: MarkdownTextView) -> Bool {
+        lhs.markdown == rhs.markdown
+    }
+
+    private static let pathRegex = try? NSRegularExpression(pattern: #"(^|[\s:(`])((?:/Users/|~/)[^\s)]+)"#)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -68,7 +77,7 @@ struct MarkdownTextView: View {
             // Absolutní cesty k souborům (/Users/…, ~/…) se kreslí jako klikací odkazy
             // (schéma lumichat-file://) – náhled souboru řeší MessageRowView přes openURL.
             let nsText = text as NSString
-            guard let regex = try? NSRegularExpression(pattern: #"(^|[\s:(`])((?:/Users/|~/)[^\s)]+)"#) else {
+            guard let regex = Self.pathRegex else {
                 result += AttributedString(text)
                 return
             }
