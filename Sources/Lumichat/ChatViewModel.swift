@@ -103,6 +103,9 @@ final class ChatViewModel {
     // Běhy tečou nezávisle per konverzace – každé vlákno má svůj task, chyby i čekající karty.
     var activeStreamingConversationIDs: Set<UUID> = []
     var errorMessages: [UUID: String] = [:]
+    /// Vlákna, jejichž poslední běh spadl na chybě poskytovatele – u nich banner
+    /// nabídne tlačítko „Zkusit znovu“, které běh zopakuje z uložené historie.
+    var retryableErrorConversationIDs: Set<UUID> = []
     /// Varování, že se MCP server nespustil – odděleně od errorMessages, aby nezablokovalo
     /// odeslání další zprávy z fronty po dokončení běhu (to fronta pozná podle errorMessages).
     var mcpWarnings: [UUID: String] = [:]
@@ -304,6 +307,7 @@ final class ChatViewModel {
         queuedMessages[id] = nil
         finishedConversationIDs.remove(id)
         errorMessages[id] = nil
+        retryableErrorConversationIDs.remove(id)
         conversations.removeAll { $0.id == id }
         if selectedID == id {
             switchSelectedConversation(to: conversations.first?.id)
@@ -330,6 +334,44 @@ final class ChatViewModel {
 
     func clearError(for conversationID: UUID) {
         errorMessages[conversationID] = nil
+        retryableErrorConversationIDs.remove(conversationID)
+    }
+
+    func canRetryLastRequest(for conversationID: UUID) -> Bool {
+        retryableErrorConversationIDs.contains(conversationID)
+            && errorMessages[conversationID] != nil
+            && !activeStreamingConversationIDs.contains(conversationID)
+    }
+
+    /// Zopakuje poslední selhaný běh z historie vlákna – nová uživatelská zpráva
+    /// se nepřidává a už provedené kroky nástrojů se neopakují, model naváže
+    /// na posledním stavu (popř. jen na dotazu, pokud selhal hned první požadavek).
+    func retryLastRequest(for conversationID: UUID) {
+        guard canRetryLastRequest(for: conversationID),
+              let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        let provider = conversations[index].provider
+        let model = conversations[index].model
+        guard let apiKey = apiKey(for: provider), !apiKey.isEmpty else {
+            errorMessages[conversationID] = ProviderError.missingAPIKey(provider).localizedDescription
+            retryableErrorConversationIDs.remove(conversationID)
+            openSettings()
+            return
+        }
+        retryableErrorConversationIDs.remove(conversationID)
+        errorMessages[conversationID] = nil
+        mcpWarnings[conversationID] = nil
+        conversations[index].messages.removeAll(where: Self.isEmptyPlaceholder)
+        // Případná nedokončená odpověď asistenta z přerušeného streamu není
+        // dokončená zpráva – při opakování ji zahodíme, ať ji model nebere
+        // jako hotovou odpověď. Zprávy s voláním nástrojů (a jejich výsledky) zůstávají.
+        while let last = conversations[index].messages.last,
+              last.role == .assistant,
+              last.toolCalls?.isEmpty != false {
+            conversations[index].messages.removeLast()
+        }
+        conversations[index].touch()
+        save()
+        launchRun(conversationID: conversationID, provider: provider, model: model, apiKey: apiKey)
     }
 
     func clearMCPWarning(for conversationID: UUID) {
@@ -571,6 +613,7 @@ final class ChatViewModel {
             }
         }
         errorMessages[conversationID] = nil
+        retryableErrorConversationIDs.remove(conversationID)
         mcpWarnings[conversationID] = nil
         conversations[index].messages.removeAll(where: Self.isEmptyPlaceholder)
         conversations[index].messages.append(StoredMessage(
@@ -584,7 +627,15 @@ final class ChatViewModel {
         }
         conversations[index].touch()
         save()
+        return launchRun(conversationID: conversationID, provider: provider, model: model, apiKey: apiKey)
+    }
 
+    /// Spustí běh modelu nad aktuální historií vlákna (bez přidávání nové zprávy) –
+    /// používá jak odeslání zprávy, tak opakování selhaného běhu.
+    @discardableResult
+    private func launchRun(conversationID: UUID, provider: ProviderKind, model: String, apiKey: String) -> Bool {
+        guard let index = conversations.firstIndex(where: { $0.id == conversationID }),
+              !activeStreamingConversationIDs.contains(conversationID) else { return false }
         let apiMessages = buildAPIMessages(conversation: conversations[index])
         let placeholderID = UUID()
         conversations[index].messages.append(StoredMessage(id: placeholderID, role: .assistant, content: ""))
@@ -726,6 +777,7 @@ final class ChatViewModel {
                 flush(force: true)
                 if !Task.isCancelled {
                     self.errorMessages[conversationID] = error.localizedDescription
+                    self.retryableErrorConversationIDs.insert(conversationID)
                 }
             }
 

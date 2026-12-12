@@ -304,6 +304,15 @@ struct ChatView: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     Text(error).font(.callout).lineLimit(3)
                     Spacer()
+                    if viewModel.canRetryLastRequest(for: conversation.id) {
+                        Button {
+                            viewModel.retryLastRequest(for: conversation.id)
+                        } label: {
+                            Label("Zkusit znovu", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Zopakovat poslední požadavek")
+                    }
                     Button {
                         viewModel.clearError(for: conversation.id)
                         viewModel.clearMCPWarning(for: conversation.id)
