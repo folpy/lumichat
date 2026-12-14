@@ -1,7 +1,11 @@
 import Foundation
 
 /// Lehký parser Markdownu na bloky. Vykreslování (včetně inline formátování) řeší UI vrstva.
-/// Cíleně pokrývá to, co LLM vracejí nejčastěji: odstavce, nadpisy, seznamy, citace, kódové bloky.
+/// Cíleně pokrývá to, co LLM vracejí nejčastěji: odstavce, nadpisy, seznamy, citace, kódové bloky, tabulky.
+public enum MarkdownTableAlignment: Equatable, Sendable {
+    case left, center, right
+}
+
 public enum MarkdownBlock: Equatable, Sendable {
     case paragraph(String)
     case heading(level: Int, text: String)
@@ -10,6 +14,7 @@ public enum MarkdownBlock: Equatable, Sendable {
     case orderedItem(index: Int, text: String)
     case blockquote(String)
     case thematicBreak
+    case table(headers: [String], alignments: [MarkdownTableAlignment], rows: [[String]])
 }
 
 public enum MarkdownParser {
@@ -32,7 +37,11 @@ public enum MarkdownParser {
             inFence = false
         }
 
-        for rawLine in markdown.components(separatedBy: "\n") {
+        let lines = markdown.components(separatedBy: "\n")
+        var lineIndex = 0
+        while lineIndex < lines.count {
+            let rawLine = lines[lineIndex]
+            lineIndex += 1
             let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
 
             if inFence {
@@ -56,6 +65,24 @@ public enum MarkdownParser {
 
             if trimmed.isEmpty {
                 flushParagraph()
+                continue
+            }
+
+            // Tabulka: řádek s „|“ a hned další řádek jako oddělovač sloupců (|---|---|).
+            // Bez oddělovače zůstává obyčejný odstavec, ať se běžný text s „|“ nerozbije.
+            if let headers = tableCells(trimmed), lineIndex < lines.count,
+               let alignments = tableAlignments(lines[lineIndex]), alignments.count == headers.count {
+                flushParagraph()
+                lineIndex += 1 // oddělovač sloupců
+                var rows: [[String]] = []
+                while lineIndex < lines.count {
+                    let rowLine = lines[lineIndex]
+                    let row = rowLine.hasSuffix("\r") ? String(rowLine.dropLast()) : rowLine
+                    guard let cells = tableCells(row) else { break }
+                    lineIndex += 1
+                    rows.append(normalizedRow(cells, count: headers.count))
+                }
+                blocks.append(.table(headers: headers, alignments: alignments, rows: rows))
                 continue
             }
 
@@ -116,6 +143,58 @@ public enum MarkdownParser {
             return (indent / 2, String(rest.dropFirst(marker.count)))
         }
         return nil
+    }
+
+    /// Buňky řádku tabulky, nebo nil, když řádek žádné „|“ neobsahuje.
+    /// Escapované „\|“ patří do buňky, ne jako oddělovač.
+    private static func tableCells(_ line: String) -> [String]? {
+        var content = line.trimmingCharacters(in: .whitespaces)
+        guard content.contains("|") else { return nil }
+        if content.hasPrefix("|") { content = String(content.dropFirst()) }
+        if content.hasSuffix("|"), !content.hasSuffix("\\|") { content = String(content.dropLast()) }
+        var cells: [String] = []
+        var current = ""
+        let characters = Array(content)
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            if character == "\\", index + 1 < characters.count, characters[index + 1] == "|" {
+                current.append("|")
+                index += 2
+            } else if character == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+                index += 1
+            } else {
+                current.append(character)
+                index += 1
+            }
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
+    }
+
+    /// Zarovnání sloupců z oddělovače (|---|:---:|---:|), nebo nil, když to oddělovač není.
+    private static func tableAlignments(_ line: String) -> [MarkdownTableAlignment]? {
+        let stripped = line.hasSuffix("\r") ? String(line.dropLast()) : line
+        guard let cells = tableCells(stripped), !cells.isEmpty else { return nil }
+        var alignments: [MarkdownTableAlignment] = []
+        for cell in cells {
+            var rest = cell
+            let leadingColon = rest.hasPrefix(":")
+            if leadingColon { rest = String(rest.dropFirst()) }
+            let trailingColon = rest.hasSuffix(":")
+            if trailingColon { rest = String(rest.dropLast()) }
+            guard !rest.isEmpty, rest.allSatisfy({ $0 == "-" }) else { return nil }
+            alignments.append(leadingColon && trailingColon ? .center : trailingColon ? .right : .left)
+        }
+        return alignments
+    }
+
+    private static func normalizedRow(_ cells: [String], count: Int) -> [String] {
+        var row = Array(cells.prefix(count))
+        while row.count < count { row.append("") }
+        return row
     }
 
     private static func orderedListItem(_ line: String) -> (index: Int, text: String)? {

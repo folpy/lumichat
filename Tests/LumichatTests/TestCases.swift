@@ -301,6 +301,12 @@ public enum TestCases {
         let x = 1
         ```
 
+        | Doprava | Převod | Dobírka |
+        |---|---|---:|
+        | Osobní odběr | zdarma | zdarma |
+        | Česká pošta / Balíkovna | 100 Kč | 120 Kč |
+        | PPL | 100 Kč | 120 Kč |
+
         ---
         """
         let blocks = MarkdownParser.parse(md)
@@ -311,6 +317,32 @@ public enum TestCases {
         checker.expect(blocks.contains(.blockquote("citace")), "citace")
         checker.expect(blocks.contains(.code(language: "swift", code: "let x = 1")), "kódový blok")
         checker.expect(blocks.contains(.thematicBreak), "oddělovač")
+        checker.expect(blocks.contains(.table(
+            headers: ["Doprava", "Převod", "Dobírka"],
+            alignments: [.left, .left, .right],
+            rows: [
+                ["Osobní odběr", "zdarma", "zdarma"],
+                ["Česká pošta / Balíkovna", "100 Kč", "120 Kč"],
+                ["PPL", "100 Kč", "120 Kč"],
+            ]
+        )), "tabulka z cen dopravy včetně zarovnání ---: vpravo")
+
+        // Běžný text s „|“ bez oddělovače tabulky zůstává odstavec.
+        checker.expectEqual(
+            MarkdownParser.parse("a | b\nběžný řádek"),
+            [.paragraph("a | b\nběžný řádek")],
+            "řádek s | bez oddělovače není tabulka"
+        )
+        // Tabulka bez krajních „|“, s escapovaným „\|“ a chybějící buňkou.
+        checker.expectEqual(
+            MarkdownParser.parse("A | B | C\n:-- | :-: | ---:\nx \\| y | 1\n| 2 | 3 | 4 | 5 |"),
+            [.table(
+                headers: ["A", "B", "C"],
+                alignments: [.left, .center, .right],
+                rows: [["x | y", "1", ""], ["2", "3", "4"]]
+            )],
+            "tabulka bez krajních | – escapování a doplnění/ořez řádků"
+        )
         return TestResult(name: "MarkdownParser rozloží bloky", failures: checker.failures)
     }
 

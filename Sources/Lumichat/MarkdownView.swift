@@ -61,6 +61,8 @@ struct MarkdownTextView: View, Equatable {
             }
         case .thematicBreak:
             Divider()
+        case .table(let headers, let alignments, let rows):
+            MarkdownTableView(headers: headers, alignments: alignments, rows: rows)
         }
     }
 
@@ -160,6 +162,74 @@ struct MarkdownTextView: View, Equatable {
         }
         flushPlain()
         return result
+    }
+}
+
+/// Tabulka (GFM): zvýrazněná hlavička, střídající se řádky a pruhy mezi sloupci.
+/// Sloupce se dělí rovnoměrně o dostupnou šířku, text v buňkách se zalamuje.
+private struct MarkdownTableView: View {
+    let headers: [String]
+    let alignments: [MarkdownTableAlignment]
+    let rows: [[String]]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row(headers, isHeader: true, shaded: false)
+            if !rows.isEmpty {
+                contentDivider()
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, cells in
+                    row(cells, isHeader: false, shaded: index.isMultiple(of: 2))
+                    if index < rows.count - 1 { contentDivider() }
+                }
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func row(_ cells: [String], isHeader: Bool, shaded: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Array(cells.enumerated()), id: \.offset) { column, cell in
+                if column > 0 {
+                    Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
+                }
+                Text(MarkdownTextView.attributed(cell))
+                    .font(isHeader ? .body.weight(.semibold) : .body)
+                    .multilineTextAlignment(textAlignment(column))
+                    .frame(maxWidth: .infinity, alignment: frameAlignment(column))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .textSelection(.enabled)
+            }
+        }
+        .background(isHeader ? Color.primary.opacity(0.09) : shaded ? Color.primary.opacity(0.05) : Color.clear)
+    }
+
+    private func contentDivider() -> some View {
+        Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
+    }
+
+    private func columnAlignment(_ column: Int) -> MarkdownTableAlignment {
+        column < alignments.count ? alignments[column] : .left
+    }
+
+    private func frameAlignment(_ column: Int) -> Alignment {
+        switch columnAlignment(column) {
+        case .center: return .center
+        case .right: return .trailing
+        case .left: return .leading
+        }
+    }
+
+    private func textAlignment(_ column: Int) -> TextAlignment {
+        switch columnAlignment(column) {
+        case .center: return .center
+        case .right: return .trailing
+        case .left: return .leading
+        }
     }
 }
 
