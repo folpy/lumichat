@@ -2,35 +2,83 @@ import Foundation
 
 // MARK: - Konfigurace MCP serverů
 
+/// Přenos MCP serveru: lokální proces přes stdio, nebo vzdálený server
+/// přes Streamable HTTP (odpovědi JSON, případně SSE proud; specifikace 2025-03-26).
+public enum MCPTransport: String, Codable, Sendable {
+    case stdio
+    case http
+}
+
 public struct MCPServerConfig: Codable, Equatable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
+    public var transport: MCPTransport
+    /// Lokální server: příkaz a argumenty. U vzdáleného prázdné.
     public var command: String
     public var args: [String]
     public var env: [String: String]
+    /// Vzdálený server: endpoint (např. https://…/mcp). nil = nenastaveno.
+    public var url: String?
+    /// Vzdálený server: token posílaný jako `Authorization: Bearer …`.
+    public var token: String?
+    /// Vzdálený server: další HTTP hlavičky (klíč = hodnota).
+    public var headers: [String: String]
     public var enabled: Bool
 
     public init(
         id: UUID = UUID(),
         name: String,
-        command: String,
+        transport: MCPTransport? = nil,
+        command: String = "",
         args: [String] = [],
         env: [String: String] = [:],
+        url: String? = nil,
+        token: String? = nil,
+        headers: [String: String] = [:],
         enabled: Bool = true
     ) {
         self.id = id; self.name = name; self.command = command
+        let cleanURL = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.url = (cleanURL?.isEmpty ?? true) ? nil : cleanURL
+        let cleanToken = token?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.token = (cleanToken?.isEmpty ?? true) ? nil : cleanToken
+        self.headers = headers
+        // Bez výslovného přenosu se odvozuje z přítomnosti URL (ručně psané configy
+        // a formát Claude Desktop pole transport nemají).
+        self.transport = transport ?? (self.url != nil ? .http : .stdio)
         self.args = args; self.env = env; self.enabled = enabled
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, command, args, env, enabled }
+    /// Vzdálený server přes HTTP (na rozdíl od lokálního procesu přes stdio).
+    public var isRemote: Bool { transport == .http }
+
+    /// Endpoint vzdáleného serveru jako URL – jen pro http(s) adresu s hostitelem.
+    public var remoteURL: URL? {
+        guard let url, let parsed = URL(string: url),
+              let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              parsed.host?.isEmpty == false else { return nil }
+        return parsed
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name, transport, command, args, env, url, token, headers, enabled }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try container.decode(String.self, forKey: .name)
-        command = try container.decode(String.self, forKey: .command)
+        let decodedURL = try container.decodeIfPresent(String.self, forKey: .url)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        url = (decodedURL?.isEmpty ?? true) ? nil : decodedURL
+        let decodedTransport = try container.decodeIfPresent(MCPTransport.self, forKey: .transport)
+        transport = decodedTransport ?? (url != nil ? .http : .stdio)
+        // Vzdálené configy příkaz nemají – proto jen „pokud přítomen“, ne povinný klíč.
+        command = try container.decodeIfPresent(String.self, forKey: .command) ?? ""
         args = try container.decodeIfPresent([String].self, forKey: .args) ?? []
         env = try container.decodeIfPresent([String: String].self, forKey: .env) ?? [:]
+        let decodedToken = try container.decodeIfPresent(String.self, forKey: .token)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        token = (decodedToken?.isEmpty ?? true) ? nil : decodedToken
+        headers = try container.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     }
 
@@ -38,9 +86,13 @@ public struct MCPServerConfig: Codable, Equatable, Sendable, Identifiable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
-        try container.encode(command, forKey: .command)
-        try container.encode(args, forKey: .args)
-        try container.encode(env, forKey: .env)
+        try container.encode(transport, forKey: .transport)
+        if !command.isEmpty { try container.encode(command, forKey: .command) }
+        if !args.isEmpty { try container.encode(args, forKey: .args) }
+        if !env.isEmpty { try container.encode(env, forKey: .env) }
+        if let url { try container.encode(url, forKey: .url) }
+        if let token { try container.encode(token, forKey: .token) }
+        if !headers.isEmpty { try container.encode(headers, forKey: .headers) }
         try container.encode(enabled, forKey: .enabled)
     }
 
@@ -82,13 +134,7 @@ public struct MCPConfigFile: Codable, Equatable, Sendable {
         }
         if let claudeServers = try container.decodeIfPresent([String: ClaudeServer].self, forKey: .mcpServers) {
             servers = claudeServers.map { name, server in
-                MCPServerConfig(
-                    name: name,
-                    command: server.command,
-                    args: server.args ?? [],
-                    env: server.env ?? [:],
-                    enabled: server.enabled ?? true
-                )
+                Self.claudeServer(name: name, server: server)
             }.sorted { $0.name < $1.name }
             return
         }
@@ -162,10 +208,33 @@ public struct MCPConfigFile: Codable, Equatable, Sendable {
     }
 
     private struct ClaudeServer: Decodable {
-        let command: String
+        let command: String?
         let args: [String]?
         let env: [String: String]?
+        let url: String?
+        let headers: [String: String]?
         let enabled: Bool?
+    }
+
+    /// Převod serveru z formátu Claude Desktop / VS Code: lokální přes command,
+    /// vzdálený přes url (+ hlavičky; Authorization Bearer jde do samostatného tokenu).
+    private static func claudeServer(name: String, server: ClaudeServer) -> MCPServerConfig {
+        var headers = server.headers ?? [:]
+        var token: String?
+        if let authorization = headers.first(where: { $0.key.lowercased() == "authorization" }) {
+            token = MCPClient.bearerToken(authorization.value)
+            headers.removeValue(forKey: authorization.key)
+        }
+        return MCPServerConfig(
+            name: name,
+            command: server.command ?? "",
+            args: server.args ?? [],
+            env: server.env ?? [:],
+            url: server.url,
+            token: token,
+            headers: headers,
+            enabled: server.enabled ?? true
+        )
     }
 
     public static var defaultFileURL: URL {
@@ -295,6 +364,10 @@ public actor MCPClient: ToolExecuting {
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
     private var nextID = 1
     private var started = false
+    /// Vzdálený přenos: session ze Streamable HTTP (hlavička Mcp-Session-Id) a
+    /// verze protokolu vyjednaná v initialize – obojí se posílá v dalších požadavcích.
+    private var sessionID: String?
+    private var negotiatedProtocolVersion: String?
     private let requestTimeout: TimeInterval
 
     /// Adresáře, kde grafická aplikace spuštěná z Finderu `npx`/`node` nenajde –
@@ -338,14 +411,30 @@ public actor MCPClient: ToolExecuting {
         self.requestTimeout = requestTimeout
     }
 
-    public var isRunning: Bool { process?.isRunning ?? false }
+    /// U vzdáleného serveru „běží“ znamená navázaná session po initialize.
+    public var isRunning: Bool { config.isRemote ? started : (process?.isRunning ?? false) }
+
+    /// Normalizuje token pro hlavičku Authorization: ořeže mezery a případnou
+    /// předponu `Bearer ` (uživatel ji tam často píše celou i s hodnotou).
+    static func bearerToken(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased().hasPrefix("bearer ") {
+            value = String(value.dropFirst("bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value
+    }
 
     /// Spustí proces, provede initialize handshake a načte seznam nástrojů.
+    /// U vzdáleného serveru místo procesu volá endpoint přes HTTP.
     public func start() async throws {
         // Zápis do roury serveru, který právě umřel, jinak aplikaci zabije SIGPIPE
         // místo chyby zachycené jako výjimka z FileHandle.write.
         signal(SIGPIPE, SIG_IGN)
         if started, isRunning { return }
+        if config.isRemote {
+            try await startRemote()
+            return
+        }
         let process = Process()
         let expandedCommand = (config.command as NSString).expandingTildeInPath
         // Grafická aplikace má PATH jen ze systémových adresářů – holé `npx` by přes /usr/bin/env
@@ -443,6 +532,27 @@ public actor MCPClient: ToolExecuting {
     }
 
     public func stop() {
+        if config.isRemote {
+            started = false
+            // Ukončí session na serveru (DELETE dle specifikace Streamable HTTP) –
+            // na výsledek nečekáme, jde o úklid na pozadí.
+            if let sessionID, let endpoint = config.remoteURL {
+                var request = URLRequest(url: endpoint)
+                request.httpMethod = "DELETE"
+                request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
+                for (key, value) in config.headers { request.setValue(value, forHTTPHeaderField: key) }
+                if let token = config.token, !Self.bearerToken(token).isEmpty {
+                    request.setValue("Bearer \(Self.bearerToken(token))", forHTTPHeaderField: "Authorization")
+                }
+                Task {
+                    _ = try? await URLSession.shared.data(for: request)
+                }
+            }
+            self.sessionID = nil
+            negotiatedProtocolVersion = nil
+            failAllPending(with: MCPError.processExited)
+            return
+        }
         process?.terminationHandler = nil
         stdoutHandle?.readabilityHandler = nil
         stderrHandle?.readabilityHandler = nil
@@ -469,13 +579,16 @@ public actor MCPClient: ToolExecuting {
     public func execute(_ call: ToolCall) async throws -> ToolResult {
         if !isRunning { try await start() }
         let arguments = JSONValue(jsonString: call.arguments.isEmpty ? "{}" : call.arguments) ?? .object([:])
-        let result = try await request(
-            method: "tools/call",
-            params: .object([
-                "name": .string(call.name),
-                "arguments": arguments,
-            ])
-        )
+        let params: JSONValue = .object([
+            "name": .string(call.name),
+            "arguments": arguments,
+        ])
+        let result: JSONValue
+        if config.isRemote {
+            result = try await remoteRequest(method: "tools/call", params: params)
+        } else {
+            result = try await request(method: "tools/call", params: params)
+        }
         return try Self.parseCallResult(result, toolName: call.name)
     }
 
@@ -533,7 +646,180 @@ public actor MCPClient: ToolExecuting {
         return ToolResult(text: text, images: images)
     }
 
-    // MARK: JSON-RPC
+    // MARK: - Vzdálený server (Streamable HTTP)
+
+    /// Handshake a seznam nástrojů vzdáleného serveru – stejný průběh jako stdio,
+    /// jen zprávy jdou POSTem na endpoint a odpověď přichází zpět v témže požadavku.
+    private func startRemote() async throws {
+        guard config.remoteURL != nil else {
+            throw MCPError.launchFailed("Vzdálený MCP server nemá platnou URL (očekává se např. https://…/mcp).")
+        }
+        sessionID = nil
+        negotiatedProtocolVersion = nil
+        do {
+            let initialized = try await remoteRequest(
+                method: "initialize",
+                params: .object([
+                    "protocolVersion": .string("2025-03-26"),
+                    "capabilities": .object([:]),
+                    "clientInfo": .object([
+                        "name": .string("Lumichat"),
+                        "version": .string("0.2.0"),
+                    ]),
+                ])
+            )
+            negotiatedProtocolVersion = initialized["protocolVersion"]?.stringValue
+            await remoteNotify(method: "notifications/initialized", params: .object([:]))
+            let listed = try await remoteRequest(method: "tools/list", params: .object([:]))
+            toolInfos = Self.parseTools(listed)
+            started = true
+        } catch {
+            started = false
+            throw error
+        }
+    }
+
+    private func remoteRequest(method: String, params: JSONValue) async throws -> JSONValue {
+        guard let endpoint = config.remoteURL else {
+            throw MCPError.launchFailed("Vzdálený MCP server nemá platnou URL (očekává se např. https://…/mcp).")
+        }
+        let id = nextID
+        nextID += 1
+        let message: JSONValue = .object([
+            "jsonrpc": .string("2.0"),
+            "id": .number(Double(id)),
+            "method": .string(method),
+            "params": params,
+        ])
+        let request = makeRemoteRequest(endpoint: endpoint, message: message)
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        } catch let error as URLError {
+            throw MCPError.launchFailed("Nepodařilo se připojit k \(endpoint.absoluteString): \(error.localizedDescription)")
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw MCPError.protocolError("Neplatná odpověď vzdáleného MCP serveru.")
+        }
+        captureSession(from: http)
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        if !(200..<300).contains(http.statusCode) {
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            let snippet = String(decoding: data, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let shortened = snippet.count > 300 ? String(snippet.prefix(300)) + "…" : snippet
+            throw MCPError.protocolError("Server odpověděl HTTP \(http.statusCode)\(shortened.isEmpty ? "" : ": \(shortened)")")
+        }
+        if contentType.contains("text/event-stream") {
+            // Odpověď může přijít jako SSE proud – vracíme, jakmile dorazí zpráva
+            // s naším id (proud server může držet otevřený dál, např. pro notifikace).
+            var eventText = ""
+            for try await line in bytes.lines {
+                eventText += line + "\n"
+                if line.isEmpty {
+                    for message in Self.parseSSEMessages(eventText) where Self.isMessage(message, id: id) {
+                        return try Self.result(from: message, method: method)
+                    }
+                    eventText = ""
+                }
+            }
+            for message in Self.parseSSEMessages(eventText) where Self.isMessage(message, id: id) {
+                return try Self.result(from: message, method: method)
+            }
+            throw MCPError.protocolError("Odpověď serveru neobsahovala výsledek pro požadavek \(method).")
+        }
+        var data = Data()
+        for try await byte in bytes { data.append(byte) }
+        guard let message = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            throw MCPError.protocolError("Server vrátil neplatnou JSON odpověď.")
+        }
+        return try Self.result(from: message, method: method)
+    }
+
+    private func remoteNotify(method: String, params: JSONValue) async {
+        guard let endpoint = config.remoteURL else { return }
+        let message: JSONValue = .object([
+            "jsonrpc": .string("2.0"),
+            "method": .string(method),
+            "params": params,
+        ])
+        let request = makeRemoteRequest(endpoint: endpoint, message: message)
+        if let (_, response) = try? await URLSession.shared.data(for: request),
+           let http = response as? HTTPURLResponse {
+            captureSession(from: http)
+        }
+    }
+
+    private func makeRemoteRequest(endpoint: URL, message: JSONValue) -> URLRequest {
+        var request = URLRequest(
+            url: endpoint,
+            timeoutInterval: requestTimeout > 0 ? requestTimeout : 120
+        )
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        for (key, value) in config.headers { request.setValue(value, forHTTPHeaderField: key) }
+        if let token = config.token, !Self.bearerToken(token).isEmpty {
+            request.setValue("Bearer \(Self.bearerToken(token))", forHTTPHeaderField: "Authorization")
+        }
+        if let sessionID {
+            request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
+        }
+        if let negotiatedProtocolVersion {
+            request.setValue(negotiatedProtocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
+        }
+        request.httpBody = Data(message.encodedString().utf8)
+        return request
+    }
+
+    private func captureSession(from http: HTTPURLResponse) {
+        if let value = http.value(forHTTPHeaderField: "Mcp-Session-Id"), !value.isEmpty {
+            sessionID = value
+        }
+    }
+
+    static func isMessage(_ message: JSONValue, id: Int) -> Bool {
+        guard let idValue = message["id"], case .number(let raw) = idValue else { return false }
+        return Int(raw) == id
+    }
+
+    /// Z JSON-RPC zprávy vrátí result, nebo vyhodí protocolError z error pole.
+    static func result(from message: JSONValue, method: String) throws -> JSONValue {
+        if let errorMessage = message["error"]?["message"]?.stringValue {
+            throw MCPError.protocolError(errorMessage)
+        }
+        if let result = message["result"] { return result }
+        throw MCPError.protocolError("Odpověď bez result/error (\(method)).")
+    }
+
+    /// Parsuje SSE proud (události oddělené prázdným řádkem, data v řádcích `data:`)
+    /// na JSON-RPC zprávy. Řádky `event:`/`id:` apod. se ignorují.
+    static func parseSSEMessages(_ text: String) -> [JSONValue] {
+        var messages: [JSONValue] = []
+        var dataLines: [String] = []
+        func flush() {
+            guard !dataLines.isEmpty else { return }
+            let payload = dataLines.joined(separator: "\n")
+            dataLines.removeAll()
+            if let message = JSONValue(jsonString: payload) { messages.append(message) }
+        }
+        for rawLine in text.components(separatedBy: "\n") {
+            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+            if line.isEmpty {
+                flush()
+            } else if line.hasPrefix("data:") {
+                var value = String(line.dropFirst("data:".count))
+                if value.hasPrefix(" ") { value.removeFirst() }
+                dataLines.append(value)
+            }
+        }
+        flush()
+        return messages
+    }
+
+    // MARK: JSON-RPC (stdio)
 
     private func notify(method: String, params: JSONValue) async {
         let message: JSONValue = .object([

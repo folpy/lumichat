@@ -62,9 +62,10 @@ Markdown bloky, konfiguraci MCP, JSON úložiště a živý MCP server (`Tests/S
 
 ## MCP nástroje
 
-V záložce Nastavení → **MCP nástroje** přidej server (příkaz + argumenty, např. `npx -y @modelcontextprotocol/server-filesystem /cesta`).
+V záložce Nastavení → **MCP nástroje** přidej server (příkaz + argumenty, např. `npx -y @modelcontextprotocol/server-filesystem /cesta`),
+nebo vzdálený server přes URL a volitelný token (přenos Streamable HTTP, tlačítko **Přidat vzdálený server**).
 Konfigurace se ukládá do `~/Library/Application Support/Lumichat/mcp.json` a podporuje i formát
-Claude Desktop (`mcpServers`). Volání nástrojů se schvaluje v chatu (Povolit jednou / Vždy povolit
+Claude Desktop (`mcpServers`, včetně vzdálených serverů přes `url`). Volání nástrojů se schvaluje v chatu (Povolit jednou / Vždy povolit
 pro daný nástroj / Zamítnout); režim schvalování v composeru (**Ptát se / Povolit soubory a web / Povolit vše**)
 rozhoduje, zda se má ptát pokaždé, jen u MCP nástrojů, anebo nikdy. Když se MCP server při běhu nespustí, aplikace start při dalším běhu zopakuje a chybu ukáže varováním v chatu, ne jen v Nastavení.
 

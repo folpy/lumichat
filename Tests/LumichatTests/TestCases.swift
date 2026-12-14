@@ -99,6 +99,7 @@ public enum TestCases {
         results.append(testMCPCallResultParsing())
         results.append(testConversationStore())
         results.append(await testLiveMCPServer())
+        results.append(await testLiveMCPRemoteServer())
         results.append(await testMCPConcurrentStart())
         results.append(await testMCPDuplicateServerNames())
         results.append(await testWebTools())
@@ -377,6 +378,41 @@ public enum TestCases {
         checker.expect(MCPConfigFile.isChromeInstalled(at: [fakeChromeURL]), "detekce Chrome – nalezen v kandidátní cestě")
         checker.expect(!MCPConfigFile.isChromeInstalled(at: [dir.appendingPathComponent("nikde/Google Chrome.app")]), "detekce Chrome – nenalezen")
 
+        // Vzdálený server: vlastní formát s URL/tokenem i formát Claude Desktop
+        // (url + hlavičky, kde se Authorization Bearer rozbalí do tokenu).
+        let remoteOwn = "{\"servers\":[{\"name\":\"shopg\",\"transport\":\"http\",\"url\":\"https://example.cz/mcp\",\"token\":\"abc\",\"enabled\":true}]}"
+        let decodedRemote = try? JSONDecoder().decode(MCPConfigFile.self, from: Data(remoteOwn.utf8))
+        checker.expectEqual(decodedRemote?.servers.first?.isRemote, true, "vzdálený formát – transport http")
+        checker.expectEqual(decodedRemote?.servers.first?.url, "https://example.cz/mcp", "vzdálený formát – URL")
+        checker.expectEqual(decodedRemote?.servers.first?.token, "abc", "vzdálený formát – token")
+        checker.expectEqual(decodedRemote?.servers.first?.remoteURL?.host, "example.cz", "vzdálený formát – platná URL")
+
+        let claudeRemote = "{\"mcpServers\":{\"shopg\":{\"url\":\"https://example.cz/mcp\",\"headers\":{\"Authorization\":\"Bearer abc\",\"X-K\":\"v\"}}}}"
+        let decodedClaudeRemote = try? JSONDecoder().decode(MCPConfigFile.self, from: Data(claudeRemote.utf8))
+        checker.expectEqual(decodedClaudeRemote?.servers.first?.isRemote, true, "Claude vzdálený – URL odvozuje transport")
+        checker.expectEqual(decodedClaudeRemote?.servers.first?.token, "abc", "Claude vzdálený – Bearer token bez předpony")
+        checker.expectEqual(decodedClaudeRemote?.servers.first?.headers["X-K"], "v", "Claude vzdálený – ostatní hlavičky zůstávají")
+
+        // Starý stdio config bez transport pole zůstává lokální; neplatná URL
+        // u vzdáleného serveru se pozná podle remoteURL == nil.
+        checker.expectEqual(decodedOwn?.servers.first?.transport, .stdio, "stdio config bez transport – lokální")
+        checker.expectEqual(MCPServerConfig(name: "x", transport: .http, url: "notaurl").remoteURL, nil, "neplatná URL vzdáleného serveru")
+        checker.expectEqual(MCPClient.bearerToken(" Bearer abc "), "abc", "token – ořez předpony Bearer")
+        checker.expectEqual(MCPClient.bearerToken("abc"), "abc", "token – holá hodnota")
+
+        // Vzdálený server přežije round-trip na disk (bez příkazu).
+        let remoteConfig = MCPConfigFile(servers: [MCPServerConfig(name: "shopg", url: "https://example.cz/mcp", token: "abc", headers: ["X-K": "v"])])
+        let remoteURL = dir.appendingPathComponent("remote/mcp.json")
+        try? remoteConfig.save(to: remoteURL)
+        checker.expectEqual(MCPConfigFile.load(from: remoteURL, chromeDevToolsAvailable: false), remoteConfig, "vzdálený MCP config round-trip na disk")
+
+        // SSE odpověď vzdáleného serveru: dvě zprávy, třídění podle id.
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/ping\"}\n\n"
+        let sseMessages = MCPClient.parseSSEMessages(sse)
+        checker.expectEqual(sseMessages.count, 2, "SSE – počet zpráv")
+        checker.expectEqual(sseMessages.first.map { MCPClient.isMessage($0, id: 1) }, true, "SSE – zpráva pro id 1")
+        checker.expectEqual(sseMessages.first.map { MCPClient.isMessage($0, id: 2) }, false, "SSE – cizí id se nespáruje")
+
         // PATH pro grafické aplikace: Homebrew adresáře se doplňují před systémové PATH.
         let directories = MCPClient.pathDirectories(fromPath: "/usr/bin:/bin")
         checker.expect(directories.first == "/opt/homebrew/bin", "PATH začíná Homebrew adresářem: \(directories)")
@@ -485,6 +521,65 @@ public enum TestCases {
         await client.stop()
         return TestResult(name: "Živý MCP server přes stdio (initialize/list/call)", failures: checker.failures)
     }
+    static func testLiveMCPRemoteServer() async -> TestResult {
+        var checker = Checker()
+        // Cesta k fake vzdálenému serveru relativně k tomuto souboru: Tests/Support/fake_mcp_http_server.py
+        let thisFile = URL(fileURLWithPath: #file)
+        let script = thisFile
+            .deletingLastPathComponent()          // LumichatTests
+            .deletingLastPathComponent()          // Tests
+            .appendingPathComponent("Support/fake_mcp_http_server.py")
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            return TestResult(name: "Živý vzdálený MCP server (fake HTTP)", failures: ["Chybí skript \(script.path)"])
+        }
+        // Server si sám vybere volný port a zapíše ho do souboru – počkáme na něj.
+        let portFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mcp-http-port-\(UUID().uuidString).txt")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", script.path, portFile.path]
+        do {
+            try process.run()
+        } catch {
+            return TestResult(name: "Živý vzdálený MCP server (fake HTTP)", failures: ["Spouštění fake serveru selhalo: \(error.localizedDescription)"])
+        }
+        defer { process.terminate() }
+        var port: Int?
+        for _ in 0..<50 {
+            if let text = try? String(contentsOf: portFile, encoding: .utf8),
+               let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                port = value; break
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard let port else {
+            return TestResult(name: "Živý vzdálený MCP server (fake HTTP)", failures: ["Fake server nenapsal číslo portu"])
+        }
+        let endpoint = "http://127.0.0.1:\(port)/mcp"
+        // Token v hlavičce, session z initialize, tools/list přes SSE odpověď,
+        // tools/call přes JSON – to celé musí projít jediným klientem.
+        let client = MCPClient(config: MCPServerConfig(name: "fake-remote", url: endpoint, token: "test-token"))
+        do {
+            try await client.start()
+            checker.expectEqual(await client.toolInfos.map(\.name), ["echo"], "nástroje ze vzdáleného serveru")
+            let output = try await client.execute(ToolCall(id: "1", name: "echo", arguments: "{\"text\":\"ahoj\"}"))
+            checker.expectEqual(output.text, "echo:ahoj", "výstup vzdáleného nástroje")
+        } catch {
+            checker.expect(false, "Vzdálený MCP server selhal: \(error.localizedDescription)")
+        }
+        await client.stop()
+        // Špatný token musí skončit chybou nesoucí HTTP status, ne tichým pádem.
+        let wrongToken = MCPClient(config: MCPServerConfig(name: "fake-remote", url: endpoint, token: "wrong"))
+        do {
+            try await wrongToken.start()
+            checker.expect(false, "Špatný token měl vyhodit chybu (HTTP 401)")
+        } catch {
+            checker.expect(error.localizedDescription.contains("401"), "chyba špatného tokenu nese HTTP 401: \(error.localizedDescription)")
+        }
+        await wrongToken.stop()
+        return TestResult(name: "Živý vzdálený MCP server přes HTTP (session, SSE, token)", failures: checker.failures)
+    }
+
     static func testMCPConcurrentStart() async -> TestResult {
         var checker = Checker()
         // Regrese: při prvním běhu chatu startují MCP servery souběžně (availableTools enginu

@@ -376,13 +376,13 @@ private struct MCPTab: View {
                     Text("Díky nim umí chat další věci – třeba procházet web v Chrome, pracovat se soubory nebo používat jiné služby. Běžné použití je jednoduché: server zapni, ulož a je to.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Text("Každý server běží na tvém počítači s tvými oprávněními, takže přidávej jen příkazy, kterým důvěřuješ.")
+                    Text("Lokální servery běží na tvém počítači s tvými oprávněními, vzdálené na internetu – přidávej jen servery, kterým důvěřuješ.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 if viewModel.mcpConfigDraft.servers.isEmpty {
-                    Text("Zatím žádný MCP server. Chrome DevTools MCP se přidá sám, když systém najde nainstalovaný Chrome a npx – jinak ho přidej tlačítkem níže, nebo přidej vlastní server. Běžné nastavení obstará předvolba a technické údaje najdeš schované přímo v kartě serveru.")
+                    Text("Zatím žádný MCP server. Chrome DevTools MCP se přidá sám, když systém najde nainstalovaný Chrome a npx – jinak ho přidej tlačítkem níže, nebo přidej vlastní lokální server, anebo vzdálený server přes URL a token. Běžné nastavení obstará předvolba a technické údaje najdeš schované přímo v kartě serveru.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -407,6 +407,10 @@ private struct MCPTab: View {
                         Button {
                             viewModel.addCustomMCPServer()
                         } label: { Label("Přidat vlastní server", systemImage: "plus") }
+                        Button {
+                            viewModel.addRemoteMCPServer()
+                        } label: { Label("Přidat vzdálený server", systemImage: "globe") }
+                        .help("Server běží na internetu – stačí jeho adresa (URL) a případný token")
                         Spacer()
                     }
 
@@ -446,6 +450,16 @@ private struct MCPTab: View {
         }
     }
 
+    private func serverSubtitle(_ server: MCPServerConfig) -> String {
+        if server.isChromeDevTools {
+            return "Chat může otevírat stránky, klikat, vyplňovat formuláře a dělat screenshoty."
+        }
+        if server.isRemote {
+            return "Vzdálený MCP server – připojuje se přes internet na adresu níže."
+        }
+        return "Vlastní MCP server – příkaz a argumenty nastavíš v Technických údajích."
+    }
+
     private func serverCard(server: MCPServerConfig) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
@@ -458,9 +472,7 @@ private struct MCPTab: View {
                         .textFieldStyle(.plain)
                         .font(.callout.weight(.semibold))
                         .accessibilityLabel("Název serveru")
-                    Text(server.isChromeDevTools
-                        ? "Chat může otevírat stránky, klikat, vyplňovat formuláře a dělat screenshoty."
-                        : "Vlastní MCP server – příkaz a argumenty nastavíš v Technických údajích.")
+                    Text(serverSubtitle(server))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -482,32 +494,72 @@ private struct MCPTab: View {
 
             statusRow(for: server)
 
-            DisclosureGroup(isExpanded: techIsExpanded(server.id)) {
-                VStack(alignment: .leading, spacing: 10) {
-                    labeledField(
-                        label: "Příkaz ke spuštění",
-                        hint: "Program, který server spustí – např. npx nebo python3, případně úplná cesta k programu.",
-                        placeholder: "npx",
-                        text: binding(server.id, \.command, default: "")
-                    )
-                    labeledField(
-                        label: "Argumenty",
-                        hint: server.isChromeDevTools
-                            ? "Oddělené čárkou. Volitelně můžeš přidat --autoConnect (použije už běžící Chrome) nebo --headless (bez okna)."
-                            : "Oddělené čárkou, např. -y, název-balíčku.",
-                        placeholder: server.isChromeDevTools ? "-y, chrome-devtools-mcp@latest" : "-y, název-balíčku",
-                        text: argsBinding(serverID: server.id)
-                    )
-                    labeledField(
-                        label: "Další nastavení (prostředí)",
-                        hint: "Jen když server vyžaduje klíče nebo jiné proměnné. Formát: KLÍČ=hodnota, oddělené čárkou.",
-                        placeholder: "API_KLÍČ=tvoje-hodnota",
-                        text: envBinding(serverID: server.id)
-                    )
+            if !server.isChromeDevTools {
+                Picker("Typ serveru", selection: binding(server.id, \.transport, default: .stdio)) {
+                    Text("Na tomto počítači").tag(MCPTransport.stdio)
+                    Text("Vzdálený (URL)").tag(MCPTransport.http)
                 }
-                .padding(.top, 6)
-            } label: {
-                Text("Technické údaje").font(.callout)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 340, alignment: .leading)
+                .accessibilityLabel("Typ serveru")
+            }
+
+            if server.isRemote {
+                // Vzdálený server nepotřebuje příkaz – stačí adresa a token,
+                // proto jsou rovnou v kartě, ne schované v Technických údajích.
+                labeledField(
+                    label: "Adresa serveru (URL)",
+                    hint: "Adresa vzdáleného MCP serveru, např. https://example.com/mcp. Server musí podporovat přenos Streamable HTTP.",
+                    placeholder: "https://…/mcp",
+                    text: urlBinding(serverID: server.id)
+                )
+                labeledField(
+                    label: "Token",
+                    hint: "Token serveru – posílá se jako Bearer. Vyplň jen když ho server vyžaduje; stačí holý token bez předpony Bearer.",
+                    placeholder: "token serveru",
+                    secure: true,
+                    text: tokenBinding(serverID: server.id)
+                )
+                DisclosureGroup(isExpanded: techIsExpanded(server.id)) {
+                    labeledField(
+                        label: "Další hlavičky",
+                        hint: "Jen když server vyžaduje další HTTP hlavičky. Formát: HLAVIČKA=hodnota, oddělené čárkou.",
+                        placeholder: "X-API-KLÍČ=tvoje-hodnota",
+                        text: headersBinding(serverID: server.id)
+                    )
+                    .padding(.top, 6)
+                } label: {
+                    Text("Technické údaje").font(.callout)
+                }
+            } else {
+                DisclosureGroup(isExpanded: techIsExpanded(server.id)) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        labeledField(
+                            label: "Příkaz ke spuštění",
+                            hint: "Program, který server spustí – např. npx nebo python3, případně úplná cesta k programu.",
+                            placeholder: "npx",
+                            text: binding(server.id, \.command, default: "")
+                        )
+                        labeledField(
+                            label: "Argumenty",
+                            hint: server.isChromeDevTools
+                                ? "Oddělené čárkou. Volitelně můžeš přidat --autoConnect (použije už běžící Chrome) nebo --headless (bez okna)."
+                                : "Oddělené čárkou, např. -y, název-balíčku.",
+                            placeholder: server.isChromeDevTools ? "-y, chrome-devtools-mcp@latest" : "-y, název-balíčku",
+                            text: argsBinding(serverID: server.id)
+                        )
+                        labeledField(
+                            label: "Další nastavení (prostředí)",
+                            hint: "Jen když server vyžaduje klíče nebo jiné proměnné. Formát: KLÍČ=hodnota, oddělené čárkou.",
+                            placeholder: "API_KLÍČ=tvoje-hodnota",
+                            text: envBinding(serverID: server.id)
+                        )
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Text("Technické údaje").font(.callout)
+                }
             }
         }
         .padding(14)
@@ -517,13 +569,19 @@ private struct MCPTab: View {
 
     /// Popisek nad polem + pole + krátká nápověda pod ním. Vždy zarovnané vlevo –
     /// žádné hodnoty plovoucí v pravém sloupci formuláře.
-    private func labeledField(label: String, hint: String, placeholder: String, text: Binding<String>) -> some View {
+    private func labeledField(label: String, hint: String, placeholder: String, secure: Bool = false, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.callout.weight(.medium))
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.callout, design: .monospaced))
-                .accessibilityLabel(label)
+            Group {
+                if secure {
+                    SecureField(placeholder, text: text)
+                } else {
+                    TextField(placeholder, text: text)
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            .font(.system(.callout, design: .monospaced))
+            .accessibilityLabel(label)
             Text(hint)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -618,24 +676,56 @@ private struct MCPTab: View {
     }
 
     private func envBinding(serverID: UUID) -> Binding<String> {
+        dictionaryTextBinding(serverID: serverID, keyPath: \.env)
+    }
+
+    private func headersBinding(serverID: UUID) -> Binding<String> {
+        dictionaryTextBinding(serverID: serverID, keyPath: \.headers)
+    }
+
+    /// Slovník jako text „KLÍČ=hodnota, KLÍČ2=hodnota2“ – pro env i HTTP hlavičky.
+    private func dictionaryTextBinding(serverID: UUID, keyPath: WritableKeyPath<MCPServerConfig, [String: String]>) -> Binding<String> {
         Binding(
             get: {
-                (viewModel.mcpConfigDraft.servers.first(where: { $0.id == serverID })?.env ?? [:])
+                (viewModel.mcpConfigDraft.servers.first(where: { $0.id == serverID })?[keyPath: keyPath] ?? [:])
                     .sorted { $0.key < $1.key }
                     .map { "\($0.key)=\($0.value)" }
                     .joined(separator: ", ")
             },
             set: { value in
                 guard let index = viewModel.mcpConfigDraft.servers.firstIndex(where: { $0.id == serverID }) else { return }
-                var env: [String: String] = [:]
+                var dictionary: [String: String] = [:]
                 for pair in value.split(separator: ",", omittingEmptySubsequences: true) {
                     let parts = pair.split(separator: "=", maxSplits: 1)
                     if parts.count == 2 {
-                        env[String(parts[0]).trimmingCharacters(in: .whitespaces)] =
+                        dictionary[String(parts[0]).trimmingCharacters(in: .whitespaces)] =
                             String(parts[1]).trimmingCharacters(in: .whitespaces)
                     }
                 }
-                viewModel.mcpConfigDraft.servers[index].env = env
+                viewModel.mcpConfigDraft.servers[index][keyPath: keyPath] = dictionary
+            }
+        )
+    }
+
+    private func urlBinding(serverID: UUID) -> Binding<String> {
+        optionalTextBinding(serverID: serverID, keyPath: \.url)
+    }
+
+    private func tokenBinding(serverID: UUID) -> Binding<String> {
+        optionalTextBinding(serverID: serverID, keyPath: \.token)
+    }
+
+    /// Nepovinný text (URL/token): prázdná hodnota se ukládá jako nil,
+    /// jinak oříznutá o mezery na koncích.
+    private func optionalTextBinding(serverID: UUID, keyPath: WritableKeyPath<MCPServerConfig, String?>) -> Binding<String> {
+        Binding(
+            get: {
+                viewModel.mcpConfigDraft.servers.first(where: { $0.id == serverID })?[keyPath: keyPath] ?? ""
+            },
+            set: { value in
+                guard let index = viewModel.mcpConfigDraft.servers.firstIndex(where: { $0.id == serverID }) else { return }
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                viewModel.mcpConfigDraft.servers[index][keyPath: keyPath] = trimmed.isEmpty ? nil : trimmed
             }
         )
     }

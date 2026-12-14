@@ -511,6 +511,22 @@ final class ChatViewModel {
         ))
     }
 
+    /// Vzdálený server: žádný příkaz, jen URL + token vyplní uživatel přímo
+    /// v kartě – proto ji rovnou rozbalíme.
+    func addRemoteMCPServer() {
+        let name = MCPConfigFile.uniqueServerName(
+            base: "vzdálený-server",
+            existingNames: mcpConfigDraft.servers.map(\.name)
+        )
+        let server = MCPServerConfig(
+            name: name,
+            transport: .http,
+            enabled: false
+        )
+        mcpConfigDraft.servers.append(server)
+        expandedMCPTech.insert(server.id)
+    }
+
     /// Odebrání podle ID (ne pozice) – karty v Nastavení jsou na ID vázané,
     /// odebrání jiného serveru nesmí posunout vazby ostatních karet.
     func removeMCPServer(id: UUID) {

@@ -64,7 +64,7 @@ With Xcode you can also open the project through `Package.swift`.
 ```
 
 Cover SSE parsing, stream assembly, API request building, the tool-calling loop, Markdown blocks,
-MCP configuration, JSON storage, and a live MCP server over stdio.
+MCP configuration, JSON storage, and live MCP servers over stdio and HTTP (Streamable HTTP).
 
 ## Updates
 
