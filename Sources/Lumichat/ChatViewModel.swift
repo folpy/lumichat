@@ -967,10 +967,8 @@ final class ChatViewModel {
                     setCurrentError("Sešit \(url.lastPathComponent) se nepodařilo přečíst: \(error.localizedDescription)")
                 }
             } else if textExtensions.contains(ext) {
-                if let text = try? String(contentsOf: url, encoding: .utf8) {
-                    addTextContent(text, originalName: url.lastPathComponent)
-                } else if let data = try? Data(contentsOf: url),
-                          let text = String(data: data, encoding: .utf16) {
+                if let data = try? Data(contentsOf: url),
+                   let text = TextFileDecoder.decode(data) {
                     addTextContent(text, originalName: url.lastPathComponent)
                 } else {
                     unsupported.append(url.lastPathComponent)

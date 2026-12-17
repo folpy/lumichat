@@ -115,6 +115,7 @@ public enum TestCases {
         results.append(testTitleGeneration())
         results.append(testSidebarGrouping())
         results.append(testXLSXExtraction())
+        results.append(testTextFileDecoder())
         return results
     }
 
@@ -974,6 +975,22 @@ public enum TestCases {
         checker.expectEqual(old?.titleGenerated, false, "legacy titleGenerated default false (název se doplní dodatečně)")
         return TestResult(name: "Automatické názvy (čištění + legacy kompatibilita)", failures: checker.failures)
     }
+    static func testTextFileDecoder() -> TestResult {
+        var checker = Checker()
+        let czech = "Příloha č. 1 – faktura za březen"
+        let utf8 = Data(czech.utf8)
+        checker.expectEqual(TextFileDecoder.decode(utf8), czech, "UTF-8")
+        let cp1250 = czech.data(using: .windowsCP1250)!
+        let decoded = TextFileDecoder.decode(cp1250)
+        checker.expectEqual(decoded, czech, "Windows-1250")
+        checker.expect(!(decoded ?? "").contains("稠"), "žádné čínské znaky z chybného UTF-16")
+        let utf16 = czech.data(using: .utf16)!
+        checker.expectEqual(TextFileDecoder.decode(utf16), czech, "UTF-16 s BOM")
+        let utf16le = czech.data(using: .utf16LittleEndian)!
+        checker.expectEqual(TextFileDecoder.decode(utf16le), czech, "UTF-16LE bez BOM")
+        return TestResult(name: "Dekódování textových souborů (UTF-8/UTF-16/CP1250)", failures: checker.failures)
+    }
+
     static func testXLSXExtraction() -> TestResult {
         var checker = Checker()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lumichat-xlsx-\(UUID().uuidString)")
