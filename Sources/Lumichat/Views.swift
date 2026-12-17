@@ -742,8 +742,9 @@ struct ChatView: View {
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 8))
         } else {
+            let isSpreadsheet = ["xlsx", "xlsm", "csv"].contains((attachment.originalName as NSString).pathExtension.lowercased())
             VStack(spacing: 2) {
-                Image(systemName: "doc.text").font(.title3)
+                Image(systemName: isSpreadsheet ? "tablecells" : "doc.text").font(.title3)
                 Text(attachment.originalName)
                     .font(.caption2)
                     .lineLimit(1)
@@ -1122,7 +1123,8 @@ struct MessageRowView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .accessibilityLabel(attachment.originalName)
         } else {
-            Label(attachment.originalName, systemImage: "doc.text")
+            let isSpreadsheet = ["xlsx", "xlsm", "csv"].contains((attachment.originalName as NSString).pathExtension.lowercased())
+            Label(attachment.originalName, systemImage: isSpreadsheet ? "tablecells" : "doc.text")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.92))
         }

@@ -114,6 +114,7 @@ public enum TestCases {
         results.append(testMarkdownExport())
         results.append(testTitleGeneration())
         results.append(testSidebarGrouping())
+        results.append(testXLSXExtraction())
         return results
     }
 
@@ -973,6 +974,71 @@ public enum TestCases {
         checker.expectEqual(old?.titleGenerated, false, "legacy titleGenerated default false (název se doplní dodatečně)")
         return TestResult(name: "Automatické názvy (čištění + legacy kompatibilita)", failures: checker.failures)
     }
+    static func testXLSXExtraction() -> TestResult {
+        var checker = Checker()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lumichat-xlsx-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let xl = dir.appendingPathComponent("xl")
+        let relsDir = xl.appendingPathComponent("_rels")
+        let sheetsDir = xl.appendingPathComponent("worksheets")
+        do {
+            try FileManager.default.createDirectory(at: relsDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: sheetsDir, withIntermediateDirectories: true)
+            try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <sheets><sheet name="Prodej" sheetId="1" r:id="rId1"/></sheets>
+            </workbook>
+            """.utf8).write(to: xl.appendingPathComponent("workbook.xml"))
+            try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+            </Relationships>
+            """.utf8).write(to: relsDir.appendingPathComponent("workbook.xml.rels"))
+            try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <si><t>Produkt</t></si><si><t>Množství</t></si><si><t>Datum</t></si><si><t>Jablka</t></si>
+            </sst>
+            """.utf8).write(to: xl.appendingPathComponent("sharedStrings.xml"))
+            try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
+            </styleSheet>
+            """.utf8).write(to: xl.appendingPathComponent("styles.xml"))
+            try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>
+                <row r="2"><c r="A2" t="s"><v>3</v></c><c r="B2"><v>12</v></c><c r="C2" s="1"><v>46031</v></c></row>
+                <row r="3"><c r="A3" t="inlineStr"><is><t>Hrušky</t></is></c><c r="B3"><v>5.5</v></c></row>
+              </sheetData>
+            </worksheet>
+            """.utf8).write(to: sheetsDir.appendingPathComponent("sheet1.xml"))
+
+            let zipURL = dir.appendingPathComponent("test.xlsx")
+            let zip = Process()
+            zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            zip.arguments = ["-q", "-r", zipURL.path, "."]
+            zip.currentDirectoryURL = dir
+            try zip.run()
+            zip.waitUntilExit()
+            checker.expectEqual(zip.terminationStatus, 0, "zip vytvoří testovací xlsx")
+
+            let text = try XLSXExtractor.extractText(from: zipURL)
+            checker.expect(text.contains("### List: Prodej"), "název listu")
+            checker.expect(text.contains("| Produkt | Množství | Datum |"), "hlavička tabulky")
+            checker.expect(text.contains("| Jablka | 12 | 2026-01-09 |"), "sdílené řetězce, číslo a datum")
+            checker.expect(text.contains("| Hrušky | 5.5 |"), "inline text a desetinné číslo")
+        } catch {
+            checker.expect(false, "extrakce xlsx selhala: \(error.localizedDescription)")
+        }
+        return TestResult(name: "Čtení sešitu Excel (.xlsx)", failures: checker.failures)
+    }
+
     static func testSidebarGrouping() -> TestResult {
         var checker = Checker()
         var calendar = Calendar(identifier: .gregorian)

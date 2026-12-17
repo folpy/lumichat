@@ -951,12 +951,20 @@ final class ChatViewModel {
     func addAttachmentURLs(_ urls: [URL]) {
         let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
         let textExtensions: Set<String> = ["txt", "md", "markdown", "json", "csv", "swift", "py", "js", "ts", "html", "xml", "yaml", "yml", "log", "rtf"]
+        let spreadsheetExtensions: Set<String> = ["xlsx", "xlsm"]
         var unsupported: [String] = []
         for url in urls {
             let ext = url.pathExtension.lowercased()
             if imageExtensions.contains(ext) {
                 if let data = try? Data(contentsOf: url) {
                     addImageData(data, originalName: url.lastPathComponent)
+                }
+            } else if spreadsheetExtensions.contains(ext) {
+                do {
+                    let text = try XLSXExtractor.extractText(from: url)
+                    addTextContent(text, originalName: url.lastPathComponent)
+                } catch {
+                    setCurrentError("Sešit \(url.lastPathComponent) se nepodařilo přečíst: \(error.localizedDescription)")
                 }
             } else if textExtensions.contains(ext) {
                 if let text = try? String(contentsOf: url, encoding: .utf8) {
@@ -972,7 +980,7 @@ final class ChatViewModel {
             }
         }
         if !unsupported.isEmpty {
-            setCurrentError("Nepodporovaný typ přílohy: \(unsupported.joined(separator: ", ")). Podporuju obrázky (PNG/JPG/WebP) a textové soubory.")
+            setCurrentError("Nepodporovaný typ přílohy: \(unsupported.joined(separator: ", ")). Podporuju obrázky (PNG/JPG/WebP), textové soubory a sešity Excel (.xlsx).")
         }
     }
 
@@ -1032,9 +1040,15 @@ final class ChatViewModel {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.allowedContentTypes = [.image, .plainText, .text]
+        var allowed: [UTType] = [.image, .plainText, .text, .commaSeparatedText]
+        for ext in ["xlsx", "xlsm"] {
+            if let type = UTType(filenameExtension: ext), !allowed.contains(type) {
+                allowed.append(type)
+            }
+        }
+        panel.allowedContentTypes = allowed
         panel.prompt = "Přiložit"
-        panel.message = "Vyber obrázky nebo textové soubory"
+        panel.message = "Vyber obrázky, textové soubory nebo sešity Excel (.xlsx)"
         if panel.runModal() == .OK {
             addAttachmentURLs(panel.urls)
         }
