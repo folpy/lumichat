@@ -159,8 +159,8 @@ struct MarkdownTextView: View, Equatable {
     }
 }
 
-/// Citace jako karta: jeden souvislý svislý pruh, kompaktní odstavce a odrážky
-/// a tlačítko pro zkopírování celého obsahu.
+/// Citace jako zvýrazněná karta v barvách Lumichatu: svislý akcent, kompaktní
+/// odstavce a odrážky s čitelným textem a tlačítko pro zkopírování celého obsahu.
 private struct MarkdownBlockquoteView: View {
     let text: String
     @Environment(ChatViewModel.self) private var viewModel
@@ -207,12 +207,16 @@ private struct MarkdownBlockquoteView: View {
         return nil
     }
 
+    private var quoteTextColor: Color {
+        Color.primary.opacity(0.88)
+    }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 12) {
             RoundedRectangle(cornerRadius: 2)
-                .fill(Color.secondary.opacity(0.4))
+                .fill(LumichatTheme.indigo.opacity(0.85))
                 .frame(width: 3)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Spacer()
                     Button {
@@ -222,8 +226,8 @@ private struct MarkdownBlockquoteView: View {
                         viewModel.markCodeCopied(text)
                     } label: {
                         Label(copied ? "Zkopírováno" : "Kopírovat", systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .font(.caption)
-                            .foregroundStyle(copied ? Color.green : Color.secondary)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(copied ? Color.green : LumichatTheme.indigo)
                     }
                     .buttonStyle(.borderless)
                     .help("Zkopírovat citaci")
@@ -232,18 +236,17 @@ private struct MarkdownBlockquoteView: View {
                     switch group {
                     case .paragraph(let content):
                         Text(MarkdownTextView.attributed(content))
-                            .italic()
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(2)
+                            .foregroundStyle(quoteTextColor)
+                            .lineSpacing(3)
                             .textSelection(.enabled)
                     case .bullets(let items):
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 5) {
                             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Text("•").foregroundStyle(.secondary)
+                                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                    Text("•")
+                                        .foregroundStyle(LumichatTheme.indigo.opacity(0.8))
                                     Text(MarkdownTextView.attributed(item))
-                                        .italic()
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(quoteTextColor)
                                         .textSelection(.enabled)
                                 }
                             }
@@ -253,10 +256,17 @@ private struct MarkdownBlockquoteView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 10)
-        .padding(.vertical, 6)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.leading, 10)
+        .padding(.trailing, 12)
+        .padding(.vertical, 7)
+        .background(
+            LumichatTheme.indigo.opacity(0.065),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(LumichatTheme.indigo.opacity(0.14))
+        )
     }
 }
 
