@@ -110,6 +110,7 @@ public enum TestCases {
         results.append(await testFileTools())
         results.append(await testQuestionTool())
         results.append(testToolSequenceNormalizer())
+        results.append(testToolImageDisplayNormalizer())
         results.append(testToolResultSummary())
         results.append(testSystemPromptComposer())
         results.append(await testCompositeExecutor())
@@ -922,6 +923,40 @@ public enum TestCases {
         checker.expect(normalized.contains(where: { $0.toolCallId == "b" && $0.content.contains("není k dispozici") }), "chybějící výsledek b je doplněný")
         checker.expect(!normalized.contains(where: { $0.toolCallId == "x" }), "osamocený výsledek x je zahodený")
         return TestResult(name: "Oprava pořadí tool zpráv v historii (HTTP 400)", failures: checker.failures)
+    }
+
+    static func testToolImageDisplayNormalizer() -> TestResult {
+        var checker = Checker()
+        let first = StoredAttachment(originalName: "a.png", mimeType: "image/png", storedFileName: "attachments/a.png")
+        let second = StoredAttachment(originalName: "b.png", mimeType: "image/png", storedFileName: "attachments/b.png")
+        let third = StoredAttachment(originalName: "c.txt", mimeType: "text/plain", storedFileName: "attachments/c.txt")
+        let fourth = StoredAttachment(originalName: "d.png", mimeType: "image/png", storedFileName: "attachments/d.png")
+        let messages: [StoredMessage] = [
+            StoredMessage(role: .user, content: "Vytvoř banner"),
+            StoredMessage(role: .assistant, content: "", toolCalls: [ToolCall(id: "c1", name: "shot", arguments: "{}")]),
+            StoredMessage(role: .tool, content: "screenshot", toolCallId: "c1", attachments: [first]),
+            StoredMessage(role: .assistant, content: "", toolCalls: [ToolCall(id: "c2", name: "shot", arguments: "{}")]),
+            StoredMessage(role: .tool, content: "screenshot", toolCallId: "c2", attachments: [second, third]),
+            StoredMessage(role: .assistant, content: "Hotovo, tady je banner."),
+            StoredMessage(role: .user, content: "Ještě jednou"),
+            StoredMessage(role: .assistant, content: "", toolCalls: [ToolCall(id: "c3", name: "shot", arguments: "{}")]),
+            StoredMessage(role: .tool, content: "screenshot", toolCallId: "c3", attachments: [fourth]),
+        ]
+        let normalized = ToolImageDisplayNormalizer.normalized(messages)
+        checker.expectEqual(normalized[5].attachments?.map(\.id), [first.id, second.id], "obrázky z běhu jsou u finální odpovědi v pořadí")
+        checker.expect(normalized[2].attachments == nil, "obrázek se z karty nástroje po přesunu schová")
+        checker.expectEqual(normalized[4].attachments?.map(\.id), [third.id], "neobrázková příloha zůstane u nástroje")
+        checker.expectEqual(normalized[8].attachments?.map(\.id), [fourth.id], "nedokončený běh obrázek u karty nástroje neztratí")
+        checker.expect(normalized[7].attachments == nil, "nedokončený běh nepřesune obrázek k volání nástroje")
+
+        let interrupted: [StoredMessage] = [
+            StoredMessage(role: .user, content: "Screenshot"),
+            StoredMessage(role: .assistant, content: "", toolCalls: [ToolCall(id: "c1", name: "shot", arguments: "{}")]),
+            StoredMessage(role: .tool, content: "screenshot", toolCallId: "c1", attachments: [second]),
+        ]
+        let kept = ToolImageDisplayNormalizer.normalized(interrupted)
+        checker.expectEqual(kept[2].attachments?.map(\.id), [second.id], "nedokončený běh nechá obrázek u výsledku nástroje")
+        return TestResult(name: "Obrázky z nástrojů se přesunou k finální odpovědi asistenta", failures: checker.failures)
     }
 
     static func testToolResultSummary() -> TestResult {

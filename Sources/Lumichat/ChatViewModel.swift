@@ -927,6 +927,31 @@ final class ChatViewModel {
         attachmentStore.data(for: attachment)
     }
 
+    /// Uloží přílohu (obrázek) jako soubor – výchozí složka je Stažené.
+    func saveAttachmentImage(_ attachment: StoredAttachment) {
+        guard let data = attachmentStore.data(for: attachment) else {
+            setCurrentError("Obrázek se nepodařilo načíst.")
+            return
+        }
+        let panel = NSSavePanel()
+        if let type = UTType(mimeType: attachment.mimeType)
+            ?? UTType(filenameExtension: (attachment.originalName as NSString).pathExtension) {
+            panel.allowedContentTypes = [type]
+        }
+        panel.nameFieldStringValue = attachment.originalName
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        panel.title = "Uložit obrázek"
+        panel.prompt = "Uložit"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try data.write(to: url, options: [.atomic])
+                setCurrentError(nil)
+            } catch {
+                setCurrentError("Obrázek se nepodařilo uložit: \(error.localizedDescription)")
+            }
+        }
+    }
+
     // Miniatury příloh v zobrazované velikosti + cache: plné bitmapy z NSImage(data:)
     // (screenshoty až 2048 px ≈ 12 MB dekódovaného obrázku na kus) držely v paměti zbytečně
     // moc a data se navíc četla z disku při každém překreslení zprávy. Cache má limit

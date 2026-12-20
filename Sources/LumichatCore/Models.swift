@@ -574,6 +574,51 @@ public enum ToolSequenceNormalizer {
     }
 }
 
+/// Obrázky z výsledků nástrojů (např. screenshot z Chrome MCP) přesune do navazující
+/// finální odpovědi asistenta, aby byly vidět rovnou u odpovědi, ne jen v kartě nástroje.
+/// Obrázky z nedokončeného běhu (bez finální odpovědi) zůstanou u výsledku nástroje.
+public enum ToolImageDisplayNormalizer {
+    public static func normalized(_ messages: [StoredMessage]) -> [StoredMessage] {
+        var result = messages
+        var hoistedAttachmentIDs = Set<UUID>()
+
+        for i in result.indices {
+            let message = result[i]
+            guard message.role == .assistant,
+                  !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  (message.toolCalls ?? []).isEmpty else { continue }
+            var images: [StoredAttachment] = []
+            var j = i - 1
+            while j >= 0 {
+                let previous = result[j]
+                if previous.role == .user { break }
+                if previous.role == .assistant,
+                   !previous.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    break
+                }
+                if previous.role == .tool, let attachments = previous.attachments {
+                    images.append(contentsOf: attachments.filter { $0.mimeType.hasPrefix("image/") })
+                }
+                j -= 1
+            }
+            guard !images.isEmpty else { continue }
+            let ordered = Array(images.reversed())
+            for image in ordered { hoistedAttachmentIDs.insert(image.id) }
+            let existing = result[i].attachments ?? []
+            result[i].attachments = existing + ordered.filter { image in
+                !existing.contains(where: { $0.id == image.id })
+            }
+        }
+
+        for i in result.indices where result[i].role == .tool {
+            guard let attachments = result[i].attachments else { continue }
+            let remaining = attachments.filter { !hoistedAttachmentIDs.contains($0.id) }
+            result[i].attachments = remaining.isEmpty ? nil : remaining
+        }
+        return result
+    }
+}
+
 extension ToolCall {
     /// Srozumitelný popis činnosti pro chat místo technického názvu nástroje a JSON argumentů
     /// (např. místo `list_directory {"path":"Sites/dev"}` → „Prohlíží složku Sites/dev“).

@@ -514,7 +514,7 @@ struct ChatView: View {
     /// Seskupí po sobě jdoucí výsledky čtení/prohlížení do jedné položky (jen při vypnutých
     /// podrobnostech) – místo řady boxů „čte soubor X / čte soubor Y“ jedna věta o postupu.
     private func displayItems() -> [MessageDisplayItem] {
-        let messages = conversation.messages
+        let messages = ToolImageDisplayNormalizer.normalized(conversation.messages)
         guard !viewModel.settings.showToolDetails else {
             return messages.map { .message($0) }
         }
@@ -1075,6 +1075,11 @@ struct MessageRowView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
                         MarkdownTextView(markdown: message.content).equatable()
+                        if let attachments = message.attachments, !attachments.isEmpty {
+                            ForEach(attachments) { attachment in
+                                storedAttachmentView(attachment)
+                            }
+                        }
                         HStack {
                             Spacer()
                             Button {
@@ -1168,15 +1173,34 @@ struct MessageRowView: View {
 
     @ViewBuilder
     private func storedAttachmentView(_ attachment: StoredAttachment) -> some View {
-        // Rámeček je nejvýš 360×300 pt → 720 px na Retině bohatě stačí, plných 2048 px je zbytečných.
+        // Rámeček je nejvýš 520×420 pt → 1080 px na Retině bohatě stačí, plných 2048 px je zbytečných.
         if attachment.mimeType.hasPrefix("image/"),
-           let image = viewModel.attachmentThumbnail(for: attachment, maxPixelSize: 720) {
-            Image(nsImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: 360, maxHeight: 300)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .accessibilityLabel(attachment.originalName)
+           let image = viewModel.attachmentThumbnail(for: attachment, maxPixelSize: 1080) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 520, maxHeight: 420)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .contextMenu {
+                        Button("Uložit obrázek jako…") {
+                            viewModel.saveAttachmentImage(attachment)
+                        }
+                    }
+                    .accessibilityLabel(attachment.originalName)
+                Button {
+                    viewModel.saveAttachmentImage(attachment)
+                } label: {
+                    Label("Uložit obrázek", systemImage: "arrow.down.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(.regularMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(8)
+                .help("Uložit obrázek do souboru")
+            }
         } else {
             let isSpreadsheet = ["xlsx", "xlsm", "csv"].contains((attachment.originalName as NSString).pathExtension.lowercased())
             Label(attachment.originalName, systemImage: isSpreadsheet ? "tablecells" : "doc.text")
