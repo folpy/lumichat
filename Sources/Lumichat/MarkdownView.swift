@@ -159,17 +159,21 @@ struct MarkdownTextView: View, Equatable {
     }
 }
 
-/// Citace jako jeden celek: jeden souvislý svislý pruh vedle odstavců a odrážek.
+/// Citace jako karta: jeden souvislý svislý pruh, kompaktní odstavce a odrážky
+/// a tlačítko pro zkopírování celého obsahu.
 private struct MarkdownBlockquoteView: View {
     let text: String
+    @Environment(ChatViewModel.self) private var viewModel
 
-    private enum Item {
+    private enum Group {
         case paragraph(String)
-        case bullet(String)
+        case bullets([String])
     }
 
-    private var items: [Item] {
-        var result: [Item] = []
+    private var copied: Bool { viewModel.copiedCode == text }
+
+    private var groups: [Group] {
+        var result: [Group] = []
         var paragraph: [String] = []
         func flushParagraph() {
             guard !paragraph.isEmpty else { return }
@@ -182,7 +186,12 @@ private struct MarkdownBlockquoteView: View {
                 flushParagraph()
             } else if let bullet = Self.bulletText(trimmed) {
                 flushParagraph()
-                result.append(.bullet(bullet))
+                if !result.isEmpty, case .bullets(var existing) = result[result.count - 1] {
+                    existing.append(bullet)
+                    result[result.count - 1] = .bullets(existing)
+                } else {
+                    result.append(.bullets([bullet]))
+                }
             } else {
                 paragraph.append(trimmed)
             }
@@ -203,27 +212,51 @@ private struct MarkdownBlockquoteView: View {
             RoundedRectangle(cornerRadius: 2)
                 .fill(Color.secondary.opacity(0.4))
                 .frame(width: 3)
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    switch item {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Spacer()
+                    Button {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        pasteboard.setString(text, forType: .string)
+                        viewModel.markCodeCopied(text)
+                    } label: {
+                        Label(copied ? "Zkopírováno" : "Kopírovat", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(.caption)
+                            .foregroundStyle(copied ? Color.green : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Zkopírovat citaci")
+                }
+                ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                    switch group {
                     case .paragraph(let content):
                         Text(MarkdownTextView.attributed(content))
                             .italic()
                             .foregroundStyle(.secondary)
+                            .lineSpacing(2)
                             .textSelection(.enabled)
-                    case .bullet(let content):
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("•").foregroundStyle(.secondary)
-                            Text(MarkdownTextView.attributed(content))
-                                .italic()
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
+                    case .bullets(let items):
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text("•").foregroundStyle(.secondary)
+                                    Text(MarkdownTextView.attributed(item))
+                                        .italic()
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                            }
                         }
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.leading, 8)
+        .padding(.trailing, 10)
+        .padding(.vertical, 6)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
