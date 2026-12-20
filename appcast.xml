@@ -3,13 +3,13 @@
     <channel>
         <title>Lumichat</title>
         <item>
-            <title>0.3.28</title>
-            <pubDate>Sun, 20 Dec 2026 10:46:48 +0100</pubDate>
-            <sparkle:version>30</sparkle:version>
-            <sparkle:shortVersionString>0.3.28</sparkle:shortVersionString>
+            <title>0.3.29</title>
+            <pubDate>Sun, 20 Dec 2026 10:57:29 +0100</pubDate>
+            <sparkle:version>31</sparkle:version>
+            <sparkle:shortVersionString>0.3.29</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/folpy/lumichat/releases/download/v0.3.28/Lumichat-0.3.28.zip" length="2601346" type="application/octet-stream" sparkle:edSignature="SVMr+BnertmKOL6o+XFgTPk9NG5rMqr5++b50ZlvaVgNWikqOM0zHyvUNQIRA/HCjtIJ8GX1xwb6vN+4m7HqBA=="/>
+            <enclosure url="https://github.com/folpy/lumichat/releases/download/v0.3.29/Lumichat-0.3.29.zip" length="2615661" type="application/octet-stream" sparkle:edSignature="Ja5o9DtmSSdOtmhah5enADLl9W5DsjaBASyB78iBVFd3Jtb9xywRwWr+CQO0ZSWos3uJPCWLrkYWa7KOLSb+BQ=="/>
         </item>
     </channel>
 </rss>
