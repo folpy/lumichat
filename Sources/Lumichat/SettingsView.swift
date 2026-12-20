@@ -98,9 +98,7 @@ private struct ProviderSettingsPage: View {
                     .pickerStyle(.segmented)
                 }
                 .onChange(of: settings.provider) { _, newProvider in
-                    if newProvider == .openRouter && viewModel.openRouterModelsCache.isEmpty {
-                        viewModel.loadOpenRouterModels()
-                    }
+                    viewModel.loadModelsIfNeeded(for: newProvider)
                     viewModel.apiKeyDraft = ""
                 }
 
@@ -147,9 +145,7 @@ private struct ProviderSettingsPage: View {
             }
         }
         .onAppear {
-            if settings.provider == .openRouter && viewModel.openRouterModelsCache.isEmpty {
-                viewModel.loadOpenRouterModels()
-            }
+            viewModel.loadModelsIfNeeded(for: settings.provider)
         }
     }
 
@@ -163,20 +159,20 @@ private struct ProviderSettingsPage: View {
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Vybrat…") { viewModel.showSettingsModelPicker = true }
-                if settings.provider == .openRouter {
+                if settings.provider.hasDynamicModels {
                     Button {
-                        viewModel.loadOpenRouterModels()
+                        viewModel.loadModels(for: settings.provider)
                     } label: {
-                        if viewModel.isLoadingModels {
+                        if viewModel.isLoadingModels(for: settings.provider) {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "arrow.clockwise")
                         }
                     }
                     .buttonStyle(.borderless)
-                    .help("Načíst aktuální seznam z OpenRouter API")
-                    .accessibilityLabel("Načíst modely z OpenRouter API")
-                    .disabled(viewModel.isLoadingModels)
+                    .help("Načíst aktuální seznam z \(settings.provider.displayName) API")
+                    .accessibilityLabel("Načíst modely z \(settings.provider.displayName) API")
+                    .disabled(viewModel.isLoadingModels(for: settings.provider))
                 }
                 Button {
                     settings.toggleFavorite(provider: settings.provider, model: settings.model(for: settings.provider))

@@ -1,6 +1,6 @@
 # Lumichat
 
-Minimalistický nativní macOS AI chat s vlastním API klíčem. Podporuje **OpenRouter** a **DeepSeek**,
+Minimalistický nativní macOS AI chat s vlastním API klíčem. Podporuje **OpenRouter**, **DeepSeek** a **OpenCode Go**,
 streamované odpovědi, historii konverzací, přílohy/obrázky, vestavěné souborové nástroje a nástroje přes **MCP** (Model Context Protocol).
 
 - SwiftUI, macOS 14+, žádné těžké závislosti třetích stran
@@ -51,7 +51,7 @@ Markdown bloky, konfiguraci MCP, JSON úložiště a živý MCP server (`Tests/S
 
 ## Použití
 
-1. Otevři **Nastavení** (`Cmd+,`): zvol poskytovatele (OpenRouter / DeepSeek), vlož vlastní API klíč a ulož.
+1. Otevři **Nastavení** (`Cmd+,`): zvol poskytovatele (OpenRouter / DeepSeek / OpenCode Go), vlož vlastní API klíč a ulož.
 2. Napiš zprávu a odešli (`Enter`). Nová konverzace: `Cmd+N`, hledání v sidebaru, mazání přes pravé tlačítko.
    Běhy v jednotlivých vláknech běží nezávisle a dál i po přepnutí na jiné vlákno (stav vlákna ukazuje sidebar);
    každé vlákno má vlastní schvalování nástrojů, otázky i chyby. Zastavit lze jen běh právě otevřeného vlákna,

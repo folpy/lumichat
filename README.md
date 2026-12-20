@@ -1,7 +1,7 @@
 # Lumichat
 
 A minimal, native macOS AI chat with your own API key. Chat with models from
-**OpenRouter** and **DeepSeek**, stream responses, attach files and screenshots,
+**OpenRouter**, **DeepSeek** and **OpenCode Go**, stream responses, attach files and screenshots,
 let the model work with files and MCP tools — with you in control of every step.
 
 - **SwiftUI, macOS 14+, Apple Silicon** — no heavy third-party dependencies
@@ -39,7 +39,7 @@ let the model work with files and MCP tools — with you in control of every ste
 1. Download Lumichat from [Releases](https://github.com/folpy/lumichat/releases), unzip it and move
    `Lumichat.app` to **Applications**. On first launch macOS may ask you to allow the app once
    (the app is not notarized yet): open **System Settings → Privacy & Security** and click **Open Anyway**.
-2. Open **Settings** (`Cmd+,`), pick a provider (OpenRouter / DeepSeek), paste your API key and save it.
+2. Open **Settings** (`Cmd+,`), pick a provider (OpenRouter / DeepSeek / OpenCode Go), paste your API key and save it.
 3. Write a message and press `Enter` (`Shift+Enter` = new line). New conversation: `Cmd+N`.
 
 The app keeps running after you close its window (the Dock icon stays active); when a generation

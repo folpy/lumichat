@@ -55,7 +55,8 @@ public struct ChatEngine: Sendable {
         provider: ProviderKind,
         model: String,
         apiKey: String,
-        temperature: Double? = nil
+        temperature: Double? = nil,
+        sessionID: String? = nil
     ) -> AsyncThrowingStream<EngineEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -76,7 +77,7 @@ public struct ChatEngine: Sendable {
                             tools: toolDefinitions
                         )
                         var assembler = StreamAssembler()
-                        for try await chunk in streamer.stream(request: request, provider: provider, apiKey: apiKey) {
+                        for try await chunk in streamer.stream(request: request, provider: provider, apiKey: apiKey, sessionID: sessionID) {
                             if Task.isCancelled { break }
                             if let message = chunk.errorMessage {
                                 throw ProviderError.streamError(message)

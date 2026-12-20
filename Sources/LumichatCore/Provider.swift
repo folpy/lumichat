@@ -155,8 +155,19 @@ public protocol CompletionStreaming: Sendable {
     func stream(
         request: ChatCompletionRequest,
         provider: ProviderKind,
-        apiKey: String
+        apiKey: String,
+        sessionID: String?
     ) -> AsyncThrowingStream<DeltaChunk, Error>
+}
+
+public extension CompletionStreaming {
+    func stream(
+        request: ChatCompletionRequest,
+        provider: ProviderKind,
+        apiKey: String
+    ) -> AsyncThrowingStream<DeltaChunk, Error> {
+        stream(request: request, provider: provider, apiKey: apiKey, sessionID: nil)
+    }
 }
 
 public struct OpenAICompatibleProvider: CompletionStreaming {
@@ -164,16 +175,27 @@ public struct OpenAICompatibleProvider: CompletionStreaming {
 
     public init(session: URLSession = .shared) { self.session = session }
 
+    /// Vlastní User-Agent (OpenCode Go nechce obecný název HTTP knihovny).
+    public static var userAgent: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return "Lumichat/\(version ?? "1.0")"
+    }
+
     public func makeChatRequest(
         _ request: ChatCompletionRequest,
         provider: ProviderKind,
-        apiKey: String
+        apiKey: String,
+        sessionID: String? = nil
     ) -> URLRequest {
         var urlRequest = URLRequest(url: provider.baseURL.appendingPathComponent("chat/completions"))
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("Lumichat", forHTTPHeaderField: "X-Title")
+        urlRequest.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        if provider.usesOpenCodeSessionHeader {
+            urlRequest.setValue(sessionID ?? UUID().uuidString, forHTTPHeaderField: "x-opencode-session")
+        }
         urlRequest.timeoutInterval = 120
         let encoder = JSONEncoder()
         urlRequest.httpBody = try? encoder.encode(request)
@@ -181,8 +203,9 @@ public struct OpenAICompatibleProvider: CompletionStreaming {
     }
 
     public func makeModelsRequest(provider: ProviderKind, apiKey: String?) -> URLRequest {
-        var urlRequest = URLRequest(url: provider.baseURL.appendingPathComponent("models"))
+        var urlRequest = URLRequest(url: provider.modelsURL)
         urlRequest.httpMethod = "GET"
+        urlRequest.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         if let apiKey, !apiKey.isEmpty {
             urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
@@ -195,15 +218,16 @@ public struct OpenAICompatibleProvider: CompletionStreaming {
         let request = makeModelsRequest(provider: provider, apiKey: apiKey)
         let (data, response) = try await session.data(for: request)
         try Self.check(response: response, data: data)
-        return try Self.parseModels(data: data)
+        return try Self.parseModels(data: data, provider: provider)
     }
 
     public func stream(
         request: ChatCompletionRequest,
         provider: ProviderKind,
-        apiKey: String
+        apiKey: String,
+        sessionID: String?
     ) -> AsyncThrowingStream<DeltaChunk, Error> {
-        let urlRequest = makeChatRequest(request, provider: provider, apiKey: apiKey)
+        let urlRequest = makeChatRequest(request, provider: provider, apiKey: apiKey, sessionID: sessionID)
         let session = self.session
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -253,14 +277,18 @@ public struct OpenAICompatibleProvider: CompletionStreaming {
         }
     }
 
-    public static func parseModels(data: Data) throws -> [AIModel] {
+    public static func parseModels(data: Data, provider: ProviderKind = .openRouter) throws -> [AIModel] {
         struct ModelsResponse: Decodable {
-            struct Model: Decodable { let id: String; let name: String? }
+            struct Model: Decodable { let id: String; let name: String?; let type: String? }
             let data: [Model]
         }
         do {
             let decoded = try JSONDecoder().decode(ModelsResponse.self, from: data)
-            return decoded.data.map { AIModel(id: $0.id, name: $0.name) }
+            // OpenCode Go vrací i rozhodovací a embedding modely – chat umí jen textové.
+            let models = provider == .openCodeGo
+                ? decoded.data.filter { $0.type == nil || $0.type == "chat" }
+                : decoded.data
+            return models.map { AIModel(id: $0.id, name: $0.name) }
         } catch {
             throw ProviderError.decoding(error.localizedDescription)
         }

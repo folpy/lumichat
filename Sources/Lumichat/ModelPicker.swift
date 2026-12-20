@@ -40,28 +40,29 @@ struct ModelPickerView: View {
             HStack(spacing: 8) {
                 Text("Poskytovatel a model").font(.headline)
                 Spacer()
-                if effectiveProvider == .openRouter {
+                if effectiveProvider.hasDynamicModels {
                     Button {
-                        viewModel.loadOpenRouterModels()
+                        viewModel.loadModels(for: effectiveProvider)
                     } label: {
-                        if viewModel.isLoadingModels {
+                        if viewModel.isLoadingModels(for: effectiveProvider) {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "arrow.clockwise")
                         }
                     }
                     .buttonStyle(.borderless)
-                    .help("Načíst aktuální seznam z OpenRouter API")
+                    .help("Načíst aktuální seznam z \(effectiveProvider.displayName) API")
                     .accessibilityLabel("Obnovit seznam modelů")
-                    .disabled(viewModel.isLoadingModels)
+                    .disabled(viewModel.isLoadingModels(for: effectiveProvider))
                 }
                 Button("Zrušit") { dismiss() }
             }
             .padding(12)
 
             Picker("Poskytovatel", selection: providerBinding) {
-                Text("DeepSeek").tag(ProviderKind.deepSeek)
-                Text("OpenRouter").tag(ProviderKind.openRouter)
+                ForEach(ProviderKind.allCases, id: \.rawValue) { provider in
+                    Text(provider.displayName).tag(provider)
+                }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
@@ -88,14 +89,10 @@ struct ModelPickerView: View {
         .onAppear {
             viewModel.modelPickerSearch = ""
             viewModel.modelPickerProvider = provider
-            if provider == .openRouter && viewModel.openRouterModelsCache.isEmpty {
-                viewModel.loadOpenRouterModels()
-            }
+            viewModel.loadModelsIfNeeded(for: provider)
         }
         .onChange(of: viewModel.modelPickerProvider) { _, newProvider in
-            if newProvider == .openRouter && viewModel.openRouterModelsCache.isEmpty {
-                viewModel.loadOpenRouterModels()
-            }
+            viewModel.loadModelsIfNeeded(for: newProvider)
         }
     }
 
@@ -105,7 +102,7 @@ struct ModelPickerView: View {
         let all = filtered(viewModel.models(for: effectiveProvider))
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if viewModel.isLoadingModels && all.isEmpty {
+                if viewModel.isLoadingModels(for: effectiveProvider) && all.isEmpty {
                     VStack(spacing: 10) {
                         ProgressView()
                         Text("Načítám modely z \(effectiveProvider.displayName)…")
@@ -118,8 +115,8 @@ struct ModelPickerView: View {
                         Image(systemName: "magnifyingglass").font(.title2).foregroundStyle(.secondary)
                         Text("Nic neodpovídá hledání.")
                             .foregroundStyle(.secondary)
-                        if effectiveProvider == .openRouter {
-                            Button("Zkusit načíst znovu") { viewModel.loadOpenRouterModels() }
+                        if effectiveProvider.hasDynamicModels {
+                            Button("Zkusit načíst znovu") { viewModel.loadModels(for: effectiveProvider) }
                         }
                     }
                     .frame(maxWidth: .infinity)

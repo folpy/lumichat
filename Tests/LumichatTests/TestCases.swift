@@ -27,12 +27,14 @@ private final class MockStreamer: CompletionStreaming, @unchecked Sendable {
     private let lock = NSLock()
     private var index = 0
     private(set) var requests: [ChatCompletionRequest] = []
+    private(set) var sessionIDs: [String?] = []
 
     init(rounds: [[DeltaChunk]]) { self.rounds = rounds }
 
-    func stream(request: ChatCompletionRequest, provider: ProviderKind, apiKey: String) -> AsyncThrowingStream<DeltaChunk, Error> {
+    func stream(request: ChatCompletionRequest, provider: ProviderKind, apiKey: String, sessionID: String?) -> AsyncThrowingStream<DeltaChunk, Error> {
         lock.lock()
         requests.append(request)
+        sessionIDs.append(sessionID)
         let round = rounds[min(index, rounds.count - 1)]
         index += 1
         lock.unlock()
@@ -188,6 +190,16 @@ public enum TestCases {
 
         let orRequest = provider.makeChatRequest(request, provider: .openRouter, apiKey: "k")
         checker.expectEqual(orRequest.url?.absoluteString, "https://openrouter.ai/api/v1/chat/completions", "OpenRouter URL")
+        checker.expect(orRequest.value(forHTTPHeaderField: "x-opencode-session") == nil, "OpenRouter neposílá OpenCode session")
+        checker.expect(orRequest.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("Lumichat/") == true, "User-Agent Lumichat")
+
+        let goRequest = provider.makeChatRequest(request, provider: .openCodeGo, apiKey: "oc_sk_test", sessionID: "ses-123")
+        checker.expectEqual(goRequest.url?.absoluteString, "https://opencode.ai/inference/go/openai/v1/chat/completions", "OpenCode Go URL")
+        checker.expectEqual(goRequest.value(forHTTPHeaderField: "Authorization"), "Bearer oc_sk_test", "OpenCode Go auth")
+        checker.expectEqual(goRequest.value(forHTTPHeaderField: "x-opencode-session"), "ses-123", "OpenCode Go session hlavička")
+        checker.expect(goRequest.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("Lumichat/") == true, "OpenCode Go User-Agent")
+        let goModelsRequest = provider.makeModelsRequest(provider: .openCodeGo, apiKey: "oc_sk_test")
+        checker.expectEqual(goModelsRequest.url?.absoluteString, "https://opencode.ai/inference/go/v1/models", "OpenCode Go URL seznamu modelů")
 
         // Kódování tool_calls u asistentovy zprávy
         let assistant = APIMessage(role: .assistant, toolCalls: [ToolCall(id: "c1", name: "echo", arguments: "{\"text\":\"x\"}")])
@@ -208,6 +220,18 @@ public enum TestCases {
         let deepseek = try? await OpenAICompatibleProvider().fetchModels(provider: .deepSeek, apiKey: nil)
         checker.expectEqual(deepseek?.map(\.id), ["deepseek-chat", "deepseek-reasoner"], "statické DeepSeek modely")
 
+        let goJSON = """
+        {"object":"list","data":[
+          {"id":"kimi-k3","name":"Kimi K3","type":"chat","api":{"chat-completions":{}}},
+          {"id":"gpt-6-luna","name":"GPT-6 Luna","type":"chat","api":{"responses":{}}},
+          {"id":"jev-1.14","name":"Jev 1.14","type":"decision","api":{"systemone":{}}},
+          {"id":"text-embedding-3-small","name":"Embedding","type":"embedding","api":{"embeddings":{}}}
+        ]}
+        """
+        let goModels = try? OpenAICompatibleProvider.parseModels(data: Data(goJSON.utf8), provider: .openCodeGo)
+        checker.expectEqual(goModels?.map(\.id), ["kimi-k3", "gpt-6-luna"], "OpenCode Go jen chat modely")
+        checker.expectEqual(goModels?.first?.name, "Kimi K3", "název OpenCode Go modelu")
+
         let error = OpenAICompatibleProvider.httpError(status: 401, data: Data("{\"error\":{\"message\":\"bad key\"}}".utf8))
         checker.expect(error.localizedDescription.contains("bad key"), "HTTP chyba obsahuje zprávu serveru: \(error.localizedDescription)")
         return TestResult(name: "Modely se dekódují, DeepSeek má statický seznam", failures: checker.failures)
@@ -219,13 +243,14 @@ public enum TestCases {
         let engine = ChatEngine(streamer: streamer)
         var events: [EngineEvent] = []
         do {
-            for try await event in engine.run(messages: [APIMessage(role: .user, content: "Čau")], provider: .deepSeek, model: "deepseek-chat", apiKey: "k") {
+            for try await event in engine.run(messages: [APIMessage(role: .user, content: "Čau")], provider: .deepSeek, model: "deepseek-chat", apiKey: "k", sessionID: "ses-123") {
                 events.append(event)
             }
         } catch {
             checker.expect(false, "Neočekávaná chyba: \(error.localizedDescription)")
         }
         checker.expectEqual(streamer.requestCount, 1, "jedno volání modelu")
+        checker.expectEqual(streamer.sessionIDs, ["ses-123"], "session ID předané streameru")
         let deltas = events.compactMap { event -> String? in
             if case .contentDelta(let text) = event { return text }
             return nil

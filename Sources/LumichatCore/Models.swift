@@ -1,15 +1,17 @@
 import Foundation
 
-// MARK: - Poskytovatel (OpenRouter / DeepSeek)
+// MARK: - Poskytovatel (OpenRouter / DeepSeek / OpenCode Go)
 
 public enum ProviderKind: String, Codable, CaseIterable, Sendable {
     case openRouter
     case deepSeek
+    case openCodeGo
 
     public var displayName: String {
         switch self {
         case .openRouter: return "OpenRouter"
         case .deepSeek: return "DeepSeek"
+        case .openCodeGo: return "OpenCode Go"
         }
     }
 
@@ -17,13 +19,31 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         switch self {
         case .openRouter: return URL(string: "https://openrouter.ai/api/v1")!
         case .deepSeek: return URL(string: "https://api.deepseek.com")!
+        case .openCodeGo: return URL(string: "https://opencode.ai/inference/go/openai/v1")!
         }
     }
 
-    /// DeepSeek nabízí jen dva chat modely; OpenRouter vrací seznam z API.
+    /// Adresa seznamu modelů. OpenCode Go ho má mimo OpenAI-kompatibilní base URL.
+    public var modelsURL: URL {
+        switch self {
+        case .openRouter: return baseURL.appendingPathComponent("models")
+        case .deepSeek: return baseURL.appendingPathComponent("models")
+        case .openCodeGo: return URL(string: "https://opencode.ai/inference/go/v1/models")!
+        }
+    }
+
+    /// Poskytovatelé, jejichž seznam modelů se načítá z API (a cachuje na disk).
+    public var hasDynamicModels: Bool {
+        switch self {
+        case .openRouter, .openCodeGo: return true
+        case .deepSeek: return false
+        }
+    }
+
+    /// DeepSeek nabízí jen dva chat modely; OpenRouter a OpenCode Go vrací seznam z API.
     public var staticModels: [AIModel] {
         switch self {
-        case .openRouter: return []
+        case .openRouter, .openCodeGo: return []
         case .deepSeek: return [
             AIModel(id: "deepseek-chat", name: "DeepSeek Chat (V3)"),
             AIModel(id: "deepseek-reasoner", name: "DeepSeek Reasoner (R1)"),
@@ -35,8 +55,12 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         switch self {
         case .openRouter: return "openai/gpt-4o-mini"
         case .deepSeek: return "deepseek-chat"
+        case .openCodeGo: return "deepseek-v4.1-flash"
         }
     }
+
+    /// OpenCode Go vyžaduje stabilní ID konverzace v hlavičce `x-opencode-session`.
+    public var usesOpenCodeSessionHeader: Bool { self == .openCodeGo }
 
     /// Účet v Keychain pro tento klíč.
     public var keychainAccount: String { rawValue }

@@ -121,9 +121,10 @@ final class ChatViewModel {
         mcpStatuses.reduce(0) { $0 + $1.tools.count }
     }
 
-    /// Modely OpenRouteru cachované na disku (na lokální seznam se nečeká při každém spuštění).
-    private(set) var openRouterModelsCache: [AIModel] = []
-    var isLoadingModels: Bool = false
+    /// Modely poskytovatelů s dynamickým seznamem (OpenRouter, OpenCode Go) cachované na disku.
+    private(set) var dynamicModelsCache: [ProviderKind: [AIModel]] = [:]
+    private var loadingModelProviders: Set<ProviderKind> = []
+    var isLoadingModels: Bool { !loadingModelProviders.isEmpty }
 
     private let keyStore: any APIKeyStoring
     private let store: any ConversationStoring
@@ -142,7 +143,7 @@ final class ChatViewModel {
     private var approvalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var questionContinuations: [UUID: CheckedContinuation<String?, Never>] = [:]
     private var mcpRegistry: MCPToolRegistry?
-    private let modelsCacheURL: URL
+    private let modelsCacheDirectory: URL
 
     init(
         settings: AppSettings = AppSettings(),
@@ -153,7 +154,7 @@ final class ChatViewModel {
         self.keyStore = keyStore ?? KeychainAPIKeyStore()
         self.store = store ?? JSONConversationStore()
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        modelsCacheURL = support.appendingPathComponent("Lumichat/openrouter-models.json")
+        modelsCacheDirectory = support.appendingPathComponent("Lumichat")
 
         conversations = self.store.loadAll()
         // Prázdné placeholdery z běhu, který aplikace nestihla při ukončení uklidit,
@@ -162,8 +163,9 @@ final class ChatViewModel {
             conversations[i].messages.removeAll(where: Self.isEmptyPlaceholder)
         }
         loadModelsCache()
-        if settings.provider == .openRouter && openRouterModelsCache.isEmpty {
-            Task { self.loadOpenRouterModels() }
+        if settings.provider.hasDynamicModels && !hasCachedModels(for: settings.provider) {
+            let provider = settings.provider
+            Task { self.loadModels(for: provider) }
         }
         if conversations.isEmpty {
             let conversation = makeConversation()
@@ -210,9 +212,9 @@ final class ChatViewModel {
         switch provider {
         case .deepSeek:
             return provider.staticModels
-        case .openRouter:
-            let current = settings.model(for: .openRouter)
-            var models = openRouterModelsCache
+        case .openRouter, .openCodeGo:
+            let current = settings.model(for: provider)
+            var models = dynamicModelsCache[provider] ?? []
             if !models.contains(where: { $0.id == current }) {
                 models.insert(AIModel(id: current), at: 0)
             }
@@ -408,9 +410,7 @@ final class ChatViewModel {
         conversations[index].model = settings.model(for: provider)
         conversations[index].touch()
         save()
-        if provider == .openRouter && openRouterModelsCache.isEmpty {
-            loadOpenRouterModels()
-        }
+        loadModelsIfNeeded(for: provider)
     }
 
     func setModel(_ model: String) {
@@ -430,40 +430,62 @@ final class ChatViewModel {
 
     func saveAPIKey(_ key: String, for provider: ProviderKind) {
         try? keyStore.setApiKey(key, for: provider)
+        if provider.hasDynamicModels {
+            loadModels(for: provider)
+        }
     }
 
     func deleteAPIKey(for provider: ProviderKind) {
         try? keyStore.setApiKey(nil, for: provider)
     }
 
-    private func loadModelsCache() {
-        guard let data = try? Data(contentsOf: modelsCacheURL),
-              let decoded = try? JSONDecoder().decode([AIModel].self, from: data) else { return }
-        openRouterModelsCache = decoded
+    func hasCachedModels(for provider: ProviderKind) -> Bool {
+        !(dynamicModelsCache[provider] ?? []).isEmpty
     }
 
-    private func saveModelsCache() {
-        let directory = modelsCacheURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(openRouterModelsCache) {
-            try? data.write(to: modelsCacheURL, options: [.atomic])
+    func loadModelsIfNeeded(for provider: ProviderKind) {
+        guard provider.hasDynamicModels, !hasCachedModels(for: provider) else { return }
+        loadModels(for: provider)
+    }
+
+    func isLoadingModels(for provider: ProviderKind) -> Bool {
+        loadingModelProviders.contains(provider)
+    }
+
+    private func modelsCacheURL(for provider: ProviderKind) -> URL {
+        let fileName = provider == .openRouter ? "openrouter-models.json" : "\(provider.rawValue)-models.json"
+        return modelsCacheDirectory.appendingPathComponent(fileName)
+    }
+
+    private func loadModelsCache() {
+        for provider in ProviderKind.allCases where provider.hasDynamicModels {
+            guard let data = try? Data(contentsOf: modelsCacheURL(for: provider)),
+                  let decoded = try? JSONDecoder().decode([AIModel].self, from: data) else { continue }
+            dynamicModelsCache[provider] = decoded
         }
     }
 
-    func loadOpenRouterModels() {
-        guard !isLoadingModels else { return }
-        isLoadingModels = true
+    private func saveModelsCache(for provider: ProviderKind) {
+        try? FileManager.default.createDirectory(at: modelsCacheDirectory, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(dynamicModelsCache[provider] ?? []) {
+            try? data.write(to: modelsCacheURL(for: provider), options: [.atomic])
+        }
+    }
+
+    func loadModels(for provider: ProviderKind) {
+        guard provider.hasDynamicModels, !loadingModelProviders.contains(provider) else { return }
+        loadingModelProviders.insert(provider)
         Task {
-            defer { isLoadingModels = false }
+            defer { loadingModelProviders.remove(provider) }
             do {
                 let models = try await providerClient.fetchModels(
-                    provider: .openRouter,
-                    apiKey: apiKey(for: .openRouter)
+                    provider: provider,
+                    apiKey: apiKey(for: provider)
                 )
-                openRouterModelsCache = models.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-                saveModelsCache()
+                dynamicModelsCache[provider] = models.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                saveModelsCache(for: provider)
             } catch {
-                if openRouterModelsCache.isEmpty {
+                if !hasCachedModels(for: provider) {
                     setCurrentError(error.localizedDescription)
                 }
             }
@@ -596,7 +618,7 @@ final class ChatViewModel {
 
         // DeepSeek chat model obrázky nepřijímá – rovnou to řekni, ať nevznikne chyba až na serveru.
         if provider == .deepSeek, attachments.contains(where: { $0.isImage }) {
-            errorMessages[conversationID] = "DeepSeek zatím nepřijímá obrázky. Přepni na OpenRouter s vision modelem, nebo obrázek odeber (křížek na miniatuře)."
+            errorMessages[conversationID] = "DeepSeek zatím nepřijímá obrázky. Přepni na model, který obrázky umí (např. na OpenRouteru nebo OpenCode Go), nebo obrázek odeber (křížek na miniaturce)."
             return false
         }
 
@@ -722,7 +744,8 @@ final class ChatViewModel {
                     provider: provider,
                     model: model,
                     apiKey: apiKey,
-                    temperature: temperature
+                    temperature: temperature,
+                    sessionID: conversationID.uuidString
                 ) {
                     if Task.isCancelled { break }
                     switch event {
@@ -1175,7 +1198,7 @@ final class ChatViewModel {
             do {
                 var raw = ""
                 let request = ChatCompletionRequest(model: model, messages: messages, stream: true, temperature: 0.2)
-                for try await chunk in self.providerClient.stream(request: request, provider: provider, apiKey: apiKey) {
+                for try await chunk in self.providerClient.stream(request: request, provider: provider, apiKey: apiKey, sessionID: conversationID.uuidString) {
                     raw += chunk.content
                     if raw.count > 120 { break }
                 }
