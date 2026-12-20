@@ -38,6 +38,16 @@ final class AppSettings {
     var temperature: Double {
         didSet { defaults.set(temperature, forKey: Keys.temperature) }
     }
+    /// Zvolený effort přemýšlení; nil = nechat výchozí hodnotu modelu.
+    var reasoningEffort: ReasoningEffort? {
+        didSet {
+            if let raw = reasoningEffort?.rawValue {
+                defaults.set(raw, forKey: Keys.reasoningEffort)
+            } else {
+                defaults.removeObject(forKey: Keys.reasoningEffort)
+            }
+        }
+    }
     /// Oblíbené modely ve tvaru "providerRaw/modelId".
     var favoriteModels: Set<String> {
         didSet { defaults.set(Array(favoriteModels), forKey: Keys.favorites) }
@@ -68,6 +78,7 @@ final class AppSettings {
         static let provider = "settings.provider"
         static let temperatureEnabled = "settings.temperatureEnabled"
         static let temperature = "settings.temperature"
+        static let reasoningEffort = "settings.reasoningEffort"
         static let favorites = "settings.favoriteModels"
         static let alwaysAllowedTools = "settings.alwaysAllowedTools"
         static let approvalMode = "settings.approvalMode"
@@ -90,6 +101,7 @@ final class AppSettings {
         provider = ProviderKind(rawValue: defaults.string(forKey: Keys.provider) ?? "") ?? .deepSeek
         temperatureEnabled = defaults.bool(forKey: Keys.temperatureEnabled)
         temperature = defaults.object(forKey: Keys.temperature) as? Double ?? 0.7
+        reasoningEffort = defaults.string(forKey: Keys.reasoningEffort).flatMap(ReasoningEffort.init(rawValue:))
         favoriteModels = Set(defaults.stringArray(forKey: Keys.favorites) ?? [])
         alwaysAllowedTools = Set(defaults.stringArray(forKey: Keys.alwaysAllowedTools) ?? [])
         approvalMode = ApprovalMode(rawValue: defaults.string(forKey: Keys.approvalMode) ?? "") ?? .ask

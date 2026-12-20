@@ -276,6 +276,14 @@ struct ChatView: View {
 
     private var approvalMode: ApprovalMode { viewModel.settings.approvalMode }
 
+    private var supportedReasoningEfforts: [ReasoningEffort] {
+        viewModel.supportedReasoningEfforts(for: conversation.provider, model: conversation.model)
+    }
+
+    private var effectiveReasoningEffort: ReasoningEffort? {
+        viewModel.effectiveReasoningEffort(for: conversation.provider, model: conversation.model)
+    }
+
     private var approvalModeIcon: String {
         switch approvalMode {
         case .ask: return "hand.raised"
@@ -339,6 +347,9 @@ struct ChatView: View {
         }, isTargeted: { targeted in
             viewModel.isDropTargeted = targeted
         })
+        .onAppear {
+            viewModel.loadModelsIfNeeded(for: conversation.provider)
+        }
         .overlay {
             if viewModel.isDropTargeted {
                 RoundedRectangle(cornerRadius: 12)
@@ -754,6 +765,46 @@ struct ChatView: View {
         }
     }
 
+    private var reasoningEffortMenu: some View {
+        let current = effectiveReasoningEffort
+        let color: Color = current == nil ? .secondary : LumichatTheme.indigo
+        return Menu {
+            Button { viewModel.setReasoningEffort(nil) } label: {
+                if current == nil {
+                    Label("Výchozí (nechat na modelu)", systemImage: "checkmark")
+                } else {
+                    Text("Výchozí (nechat na modelu)")
+                }
+            }
+            Divider()
+            ForEach(supportedReasoningEfforts) { effort in
+                Button { viewModel.setReasoningEffort(effort) } label: {
+                    if effort == current {
+                        Label(effort.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(effort.displayName)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("Effort: \(current?.displayName ?? "Výchozí")")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2)
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help("Úsilí přemýšlení (effort) pro zvolený model")
+        .accessibilityLabel("Úsilí přemýšlení")
+    }
+
     private var composer: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !viewModel.composerAttachments.isEmpty {
@@ -858,6 +909,10 @@ struct ChatView: View {
                     .accessibilityLabel("Vybrat model")
 
                     Spacer()
+
+                    if !supportedReasoningEfforts.isEmpty {
+                        reasoningEffortMenu
+                    }
 
                     Menu {
                         ForEach(ApprovalMode.allCases, id: \.self) { mode in

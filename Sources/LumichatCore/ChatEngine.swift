@@ -56,6 +56,7 @@ public struct ChatEngine: Sendable {
         model: String,
         apiKey: String,
         temperature: Double? = nil,
+        reasoningEffort: ReasoningEffort? = nil,
         sessionID: String? = nil
     ) -> AsyncThrowingStream<EngineEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -74,6 +75,7 @@ public struct ChatEngine: Sendable {
                             messages: apiMessages,
                             stream: true,
                             temperature: temperature,
+                            reasoningEffort: reasoningEffort,
                             tools: toolDefinitions
                         )
                         var assembler = StreamAssembler()

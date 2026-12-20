@@ -176,6 +176,7 @@ public enum TestCases {
             model: "deepseek-chat",
             messages: [APIMessage(role: .user, content: "Ahoj")],
             temperature: 0.5,
+            reasoningEffort: .high,
             tools: [ChatToolDefinition(name: "echo", parameters: .object(["type": .string("object")]))]
         )
         let urlRequest = provider.makeChatRequest(request, provider: .deepSeek, apiKey: "sk-test")
@@ -185,8 +186,12 @@ public enum TestCases {
         checker.expectEqual(body?["model"]?.stringValue, "deepseek-chat", "model v body")
         checker.expectEqual(body?["stream"], .bool(true), "stream=true")
         checker.expectEqual(body?["temperature"]?.numberValue, 0.5, "teplota")
+        checker.expectEqual(body?["reasoning_effort"]?.stringValue, "high", "reasoning_effort v body")
         checker.expectEqual(body?["tools"]?.arrayValue?.first?["function"]?["name"]?.stringValue, "echo", "nástroj ve formátu function")
         checker.expectEqual(body?["tool_choice"]?.stringValue, "auto", "tool_choice")
+        let plainRequest = ChatCompletionRequest(model: "m", messages: [], temperature: 0.5)
+        let plainBody = (try? JSONEncoder().encode(plainRequest)).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+        checker.expect(plainBody?["reasoning_effort"] == nil, "bez zvoleného effortu se reasoning_effort neposílá")
 
         let orRequest = provider.makeChatRequest(request, provider: .openRouter, apiKey: "k")
         checker.expectEqual(orRequest.url?.absoluteString, "https://openrouter.ai/api/v1/chat/completions", "OpenRouter URL")
@@ -212,18 +217,25 @@ public enum TestCases {
 
     static func testModelsDecoding() async -> TestResult {
         var checker = Checker()
-        let json = "{\"data\":[{\"id\":\"anthropic/claude-sonnet-4\",\"name\":\"Claude Sonnet 4\"},{\"id\":\"openai/gpt-4o-mini\"}]}"
+        let json = "{\"data\":[{\"id\":\"anthropic/claude-sonnet-4\",\"name\":\"Claude Sonnet 4\"},{\"id\":\"openai/gpt-4o-mini\",\"reasoning\":{\"mandatory\":false,\"supported_efforts\":[\"high\",\"low\",\"none\"]}},{\"id\":\"openai/o3\",\"reasoning\":{\"mandatory\":true,\"supported_efforts\":[\"high\",\"medium\",\"none\"]}},{\"id\":\"openrouter/auto\",\"reasoning\":{\"mandatory\":false,\"supported_efforts\":null}}]}"
         let models = try? OpenAICompatibleProvider.parseModels(data: Data(json.utf8))
-        checker.expectEqual(models?.map(\.id), ["anthropic/claude-sonnet-4", "openai/gpt-4o-mini"], "OpenRouter modely")
+        checker.expectEqual(models?.map(\.id), ["anthropic/claude-sonnet-4", "openai/gpt-4o-mini", "openai/o3", "openrouter/auto"], "OpenRouter modely")
         checker.expectEqual(models?.first?.name, "Claude Sonnet 4", "název modelu")
+        checker.expectEqual(models?[1].reasoningEfforts, [.none, .low, .high], "OpenRouter podporované efforty seřazené")
+        checker.expectEqual(models?[2].reasoningEfforts, [.medium, .high], "povinné přemýšlení bez none")
+        checker.expectEqual(models?[3].reasoningEfforts, ReasoningEffort.allCases, "null supported_efforts = všechny úrovně")
+        checker.expectEqual(models?.first?.reasoningEfforts, nil, "model bez metadat effortů")
+        let oldCached = try? JSONDecoder().decode(AIModel.self, from: Data("{\"id\":\"m\",\"name\":\"M\"}".utf8))
+        checker.expectEqual(oldCached?.reasoningEfforts, nil, "stará cache modelů bez effortů se dekóduje")
 
         let deepseek = try? await OpenAICompatibleProvider().fetchModels(provider: .deepSeek, apiKey: nil)
         checker.expectEqual(deepseek?.map(\.id), ["deepseek-chat", "deepseek-reasoner"], "statické DeepSeek modely")
+        checker.expectEqual(deepseek?.first?.reasoningEfforts, [.none, .low, .high, .max], "DeepSeek podporované efforty")
 
         let goJSON = """
         {"object":"list","data":[
-          {"id":"kimi-k3","name":"Kimi K3","type":"chat","api":{"chat-completions":{}}},
-          {"id":"gpt-6-luna","name":"GPT-6 Luna","type":"chat","api":{"responses":{}}},
+          {"id":"kimi-k3","name":"Kimi K3","type":"chat","capabilities":{"reasoning":{"supported":true,"effort":["low","max"]}},"api":{"chat-completions":{}}},
+          {"id":"gpt-6-luna","name":"GPT-6 Luna","type":"chat","capabilities":{"reasoning":{"supported":true,"toggle":true,"effort":["low","medium"]}},"api":{"responses":{}}},
           {"id":"jev-1.14","name":"Jev 1.14","type":"decision","api":{"systemone":{}}},
           {"id":"text-embedding-3-small","name":"Embedding","type":"embedding","api":{"embeddings":{}}}
         ]}
@@ -231,6 +243,8 @@ public enum TestCases {
         let goModels = try? OpenAICompatibleProvider.parseModels(data: Data(goJSON.utf8), provider: .openCodeGo)
         checker.expectEqual(goModels?.map(\.id), ["kimi-k3", "gpt-6-luna"], "OpenCode Go jen chat modely")
         checker.expectEqual(goModels?.first?.name, "Kimi K3", "název OpenCode Go modelu")
+        checker.expectEqual(goModels?.first?.reasoningEfforts, [.low, .max], "OpenCode Go efforty modelu")
+        checker.expectEqual(goModels?[1].reasoningEfforts, [.none, .low, .medium], "OpenCode Go toggle přidá none")
 
         let error = OpenAICompatibleProvider.httpError(status: 401, data: Data("{\"error\":{\"message\":\"bad key\"}}".utf8))
         checker.expect(error.localizedDescription.contains("bad key"), "HTTP chyba obsahuje zprávu serveru: \(error.localizedDescription)")
@@ -243,13 +257,14 @@ public enum TestCases {
         let engine = ChatEngine(streamer: streamer)
         var events: [EngineEvent] = []
         do {
-            for try await event in engine.run(messages: [APIMessage(role: .user, content: "Čau")], provider: .deepSeek, model: "deepseek-chat", apiKey: "k", sessionID: "ses-123") {
+            for try await event in engine.run(messages: [APIMessage(role: .user, content: "Čau")], provider: .deepSeek, model: "deepseek-chat", apiKey: "k", reasoningEffort: .max, sessionID: "ses-123") {
                 events.append(event)
             }
         } catch {
             checker.expect(false, "Neočekávaná chyba: \(error.localizedDescription)")
         }
         checker.expectEqual(streamer.requestCount, 1, "jedno volání modelu")
+        checker.expectEqual(streamer.requests.first?.reasoningEffort, .max, "reasoning effort předaný streameru")
         checker.expectEqual(streamer.sessionIDs, ["ses-123"], "session ID předané streameru")
         let deltas = events.compactMap { event -> String? in
             if case .contentDelta(let text) = event { return text }

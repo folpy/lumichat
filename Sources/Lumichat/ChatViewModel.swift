@@ -422,6 +422,22 @@ final class ChatViewModel {
         save()
     }
 
+    /// Úrovně effortu, které model podle metadat poskytovatele podporuje.
+    func supportedReasoningEfforts(for provider: ProviderKind, model: String) -> [ReasoningEffort] {
+        models(for: provider).first(where: { $0.id == model })?.reasoningEfforts ?? []
+    }
+
+    /// Efektivní effort pro běh: uložená volba jen pokud ji zvolený model podporuje.
+    func effectiveReasoningEffort(for provider: ProviderKind, model: String) -> ReasoningEffort? {
+        guard let selected = settings.reasoningEffort,
+              supportedReasoningEfforts(for: provider, model: model).contains(selected) else { return nil }
+        return selected
+    }
+
+    func setReasoningEffort(_ effort: ReasoningEffort?) {
+        settings.reasoningEffort = effort
+    }
+
     // MARK: - API klíče / modely
 
     func apiKey(for provider: ProviderKind) -> String? {
@@ -453,7 +469,8 @@ final class ChatViewModel {
     }
 
     private func modelsCacheURL(for provider: ProviderKind) -> URL {
-        let fileName = provider == .openRouter ? "openrouter-models.json" : "\(provider.rawValue)-models.json"
+        // v2: starší cache neobsahovaly podporované efforty modelů.
+        let fileName = provider == .openRouter ? "openrouter-models-v2.json" : "\(provider.rawValue)-models-v2.json"
         return modelsCacheDirectory.appendingPathComponent(fileName)
     }
 
@@ -713,6 +730,7 @@ final class ChatViewModel {
             }
         )
         let temperature = settings.effectiveTemperature
+        let reasoningEffort = effectiveReasoningEffort(for: provider, model: model)
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -745,6 +763,7 @@ final class ChatViewModel {
                     model: model,
                     apiKey: apiKey,
                     temperature: temperature,
+                    reasoningEffort: reasoningEffort,
                     sessionID: conversationID.uuidString
                 ) {
                     if Task.isCancelled { break }

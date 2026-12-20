@@ -2,6 +2,31 @@ import Foundation
 
 // MARK: - Poskytovatel (OpenRouter / DeepSeek / OpenCode Go)
 
+/// Úroveň úsilí přemýšlení (reasoning effort) – posílá se jako `reasoning_effort`.
+public enum ReasoningEffort: String, Codable, CaseIterable, Sendable, Identifiable {
+    case none
+    case minimal
+    case low
+    case medium
+    case high
+    case xhigh
+    case max
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .none: return "Vypnout"
+        case .minimal: return "Minimální"
+        case .low: return "Nízká"
+        case .medium: return "Střední"
+        case .high: return "Vysoká"
+        case .xhigh: return "Velmi vysoká"
+        case .max: return "Maximální"
+        }
+    }
+}
+
 public enum ProviderKind: String, Codable, CaseIterable, Sendable {
     case openRouter
     case deepSeek
@@ -45,8 +70,8 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         switch self {
         case .openRouter, .openCodeGo: return []
         case .deepSeek: return [
-            AIModel(id: "deepseek-chat", name: "DeepSeek Chat (V3)"),
-            AIModel(id: "deepseek-reasoner", name: "DeepSeek Reasoner (R1)"),
+            AIModel(id: "deepseek-chat", name: "DeepSeek Chat (V3)", reasoningEfforts: [.none, .low, .high, .max]),
+            AIModel(id: "deepseek-reasoner", name: "DeepSeek Reasoner (R1)", reasoningEfforts: [.none, .low, .high, .max]),
         ]
         }
     }
@@ -69,10 +94,13 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
 public struct AIModel: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var id: String          // např. "anthropic/claude-sonnet-4" nebo "deepseek-chat"
     public var name: String
+    /// Podporované úrovně effortu podle metadat poskytovatele; nil = model je neuvádí.
+    public var reasoningEfforts: [ReasoningEffort]?
 
-    public init(id: String, name: String? = nil) {
+    public init(id: String, name: String? = nil, reasoningEfforts: [ReasoningEffort]? = nil) {
         self.id = id
         self.name = name ?? id
+        self.reasoningEfforts = reasoningEfforts
     }
 }
 
@@ -433,11 +461,13 @@ public struct ChatCompletionRequest: Codable, Sendable {
     public var messages: [APIMessage]
     public var stream: Bool
     public var temperature: Double?
+    public var reasoningEffort: ReasoningEffort?
     public var tools: [ChatToolDefinition]?
     public var toolChoice: String?
 
     enum CodingKeys: String, CodingKey {
         case model, messages, stream, temperature, tools
+        case reasoningEffort = "reasoning_effort"
         case toolChoice = "tool_choice"
     }
 
@@ -446,12 +476,14 @@ public struct ChatCompletionRequest: Codable, Sendable {
         messages: [APIMessage],
         stream: Bool = true,
         temperature: Double? = nil,
+        reasoningEffort: ReasoningEffort? = nil,
         tools: [ChatToolDefinition]? = nil
     ) {
         self.model = model
         self.messages = messages
         self.stream = stream
         self.temperature = temperature
+        self.reasoningEffort = reasoningEffort
         self.tools = tools?.isEmpty == false ? tools : nil
         self.toolChoice = tools?.isEmpty == false ? "auto" : nil
     }

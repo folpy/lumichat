@@ -278,20 +278,70 @@ public struct OpenAICompatibleProvider: CompletionStreaming {
     }
 
     public static func parseModels(data: Data, provider: ProviderKind = .openRouter) throws -> [AIModel] {
-        struct ModelsResponse: Decodable {
-            struct Model: Decodable { let id: String; let name: String?; let type: String? }
-            let data: [Model]
-        }
         do {
-            let decoded = try JSONDecoder().decode(ModelsResponse.self, from: data)
-            // OpenCode Go vrací i rozhodovací a embedding modely – chat umí jen textové.
-            let models = provider == .openCodeGo
-                ? decoded.data.filter { $0.type == nil || $0.type == "chat" }
-                : decoded.data
-            return models.map { AIModel(id: $0.id, name: $0.name) }
+            let root = try JSONDecoder().decode(JSONValue.self, from: data)
+            guard let rawModels = root["data"]?.arrayValue else {
+                throw ProviderError.decoding("Chybí seznam modelů.")
+            }
+            var models: [AIModel] = []
+            for raw in rawModels {
+                guard let id = raw["id"]?.stringValue else { continue }
+                // OpenCode Go vrací i rozhodovací a embedding modely – chat umí jen textové.
+                if provider == .openCodeGo {
+                    let type = raw["type"]?.stringValue
+                    guard type == nil || type == "chat" else { continue }
+                }
+                models.append(AIModel(
+                    id: id,
+                    name: raw["name"]?.stringValue,
+                    reasoningEfforts: reasoningEfforts(from: raw, provider: provider)
+                ))
+            }
+            return models
+        } catch let error as ProviderError {
+            throw error
         } catch {
             throw ProviderError.decoding(error.localizedDescription)
         }
+    }
+
+    /// Podporované úrovně effortu z metadat modelu (OpenRouter i OpenCode Go je uvádějí v seznamu modelů).
+    private static func reasoningEfforts(from model: JSONValue, provider: ProviderKind) -> [ReasoningEffort]? {
+        switch provider {
+        case .openCodeGo:
+            guard let reasoning = model["capabilities"]?["reasoning"],
+                  reasoning["supported"]?.boolValue == true else { return nil }
+            var efforts = parseEfforts(reasoning["effort"])
+            if reasoning["toggle"]?.boolValue == true, !efforts.contains(.none) {
+                efforts.insert(.none, at: 0)
+            }
+            return efforts.isEmpty ? nil : efforts
+        case .openRouter:
+            guard let reasoning = model["reasoning"], case .object = reasoning else { return nil }
+            let mandatory = reasoning["mandatory"]?.boolValue == true
+            guard let supported = reasoning["supported_efforts"] else { return nil }
+            var efforts: [ReasoningEffort]
+            if case .null = supported {
+                // null = přijímá všechny úrovně; u povinného přemýšlení nejde vypnout.
+                efforts = ReasoningEffort.allCases.filter { !(mandatory && $0 == .none) }
+            } else {
+                efforts = parseEfforts(supported)
+                if mandatory { efforts.removeAll { $0 == .none } }
+            }
+            return efforts.isEmpty ? nil : efforts
+        case .deepSeek:
+            return nil
+        }
+    }
+
+    private static func parseEfforts(_ value: JSONValue?) -> [ReasoningEffort] {
+        guard let array = value?.arrayValue else { return [] }
+        var found: Set<ReasoningEffort> = []
+        for item in array {
+            guard let raw = item.stringValue, let effort = ReasoningEffort(rawValue: raw) else { continue }
+            found.insert(effort)
+        }
+        return ReasoningEffort.allCases.filter { found.contains($0) }
     }
 
     public static func httpError(status: Int, data: Data) -> ProviderError {
