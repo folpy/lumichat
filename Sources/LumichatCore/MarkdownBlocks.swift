@@ -100,8 +100,24 @@ public enum MarkdownParser {
 
             if trimmed.hasPrefix("> ") || trimmed == ">" {
                 flushParagraph()
-                let text = trimmed.hasPrefix("> ") ? String(trimmed.dropFirst(2)) : ""
-                blocks.append(.blockquote(text))
+                var quoteLines: [String] = [trimmed.hasPrefix("> ") ? String(trimmed.dropFirst(2)) : ""]
+                // Souvislé citace (i s prázdnými řádky „>“) patří do jednoho bloku,
+                // aby se vykreslily jako jeden svislý pruh, ne jako hromada útržků.
+                while lineIndex < lines.count {
+                    let nextRaw = lines[lineIndex]
+                    let nextLine = nextRaw.hasSuffix("\r") ? String(nextRaw.dropLast()) : nextRaw
+                    let nextTrimmed = nextLine.trimmingCharacters(in: .whitespaces)
+                    guard nextTrimmed.hasPrefix("> ") || nextTrimmed == ">" else { break }
+                    quoteLines.append(nextTrimmed.hasPrefix("> ") ? String(nextTrimmed.dropFirst(2)) : "")
+                    lineIndex += 1
+                }
+                while quoteLines.first?.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                    quoteLines.removeFirst()
+                }
+                while quoteLines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                    quoteLines.removeLast()
+                }
+                blocks.append(.blockquote(quoteLines.joined(separator: "\n")))
                 continue
             }
 

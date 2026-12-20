@@ -357,6 +357,12 @@ public enum TestCases {
         checker.expectEqual(blocks.filter { if case .listItem = $0 { return true }; return false }.count, 2, "dvě položky seznamu")
         checker.expectEqual(blocks.filter { if case .orderedItem = $0 { return true }; return false }.count, 2, "dvě číslované položky")
         checker.expect(blocks.contains(.blockquote("citace")), "citace")
+        // Víceřádková citace s prázdným řádkem a odrážkami je jeden blok.
+        checker.expectEqual(
+            MarkdownParser.parse("> první odstavec\n>\n> • bod jedna\n> • bod dvě"),
+            [.blockquote("první odstavec\n\n• bod jedna\n• bod dvě")],
+            "souvislá citace je jeden blok"
+        )
         checker.expect(blocks.contains(.code(language: "swift", code: "let x = 1")), "kódový blok")
         checker.expect(blocks.contains(.thematicBreak), "oddělovač")
         checker.expect(blocks.contains(.table(

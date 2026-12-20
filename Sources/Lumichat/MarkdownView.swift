@@ -52,13 +52,7 @@ struct MarkdownTextView: View, Equatable {
                 Text(Self.attributed(text)).textSelection(.enabled)
             }
         case .blockquote(let text):
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 2).fill(Color.secondary.opacity(0.4)).frame(width: 3)
-                Text(Self.attributed(text))
-                    .italic()
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
+            MarkdownBlockquoteView(text: text)
         case .thematicBreak:
             Divider()
         case .table(let headers, let alignments, let rows):
@@ -162,6 +156,74 @@ struct MarkdownTextView: View, Equatable {
         }
         flushPlain()
         return result
+    }
+}
+
+/// Citace jako jeden celek: jeden souvislý svislý pruh vedle odstavců a odrážek.
+private struct MarkdownBlockquoteView: View {
+    let text: String
+
+    private enum Item {
+        case paragraph(String)
+        case bullet(String)
+    }
+
+    private var items: [Item] {
+        var result: [Item] = []
+        var paragraph: [String] = []
+        func flushParagraph() {
+            guard !paragraph.isEmpty else { return }
+            result.append(.paragraph(paragraph.joined(separator: "\n")))
+            paragraph.removeAll()
+        }
+        for rawLine in text.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                flushParagraph()
+            } else if let bullet = Self.bulletText(trimmed) {
+                flushParagraph()
+                result.append(.bullet(bullet))
+            } else {
+                paragraph.append(trimmed)
+            }
+        }
+        flushParagraph()
+        return result
+    }
+
+    private static func bulletText(_ line: String) -> String? {
+        for marker in ["• ", "- ", "* ", "+ "] where line.hasPrefix(marker) {
+            return String(line.dropFirst(marker.count))
+        }
+        return nil
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color.secondary.opacity(0.4))
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    switch item {
+                    case .paragraph(let content):
+                        Text(MarkdownTextView.attributed(content))
+                            .italic()
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    case .bullet(let content):
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
+                            Text(MarkdownTextView.attributed(content))
+                                .italic()
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
