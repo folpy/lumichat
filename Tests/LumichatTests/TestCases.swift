@@ -943,8 +943,8 @@ public enum TestCases {
             StoredMessage(role: .tool, content: "screenshot", toolCallId: "c3", attachments: [fourth]),
         ]
         let normalized = ToolImageDisplayNormalizer.normalized(messages)
-        checker.expectEqual(normalized[5].attachments?.map(\.id), [first.id, second.id], "obrázky z běhu jsou u finální odpovědi v pořadí")
-        checker.expect(normalized[2].attachments == nil, "obrázek se z karty nástroje po přesunu schová")
+        checker.expectEqual(normalized[5].attachments?.map(\.id), [second.id], "u finální odpovědi je jen poslední obrázkový výsledek (žádný prázdný mezikrok)")
+        checker.expectEqual(normalized[2].attachments?.map(\.id), [first.id], "mezikrokový obrázek zůstane v kartě nástroje")
         checker.expectEqual(normalized[4].attachments?.map(\.id), [third.id], "neobrázková příloha zůstane u nástroje")
         checker.expectEqual(normalized[8].attachments?.map(\.id), [fourth.id], "nedokončený běh obrázek u karty nástroje neztratí")
         checker.expect(normalized[7].attachments == nil, "nedokončený běh nepřesune obrázek k volání nástroje")

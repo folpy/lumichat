@@ -574,9 +574,10 @@ public enum ToolSequenceNormalizer {
     }
 }
 
-/// Obrázky z výsledků nástrojů (např. screenshot z Chrome MCP) přesune do navazující
-/// finální odpovědi asistenta, aby byly vidět rovnou u odpovědi, ne jen v kartě nástroje.
-/// Obrázky z nedokončeného běhu (bez finální odpovědi) zůstanou u výsledku nástroje.
+/// Obrázky z posledního obrázkového výsledku nástroje v daném běhu (např. finální screenshot
+/// z Chrome MCP) přesune do navazující finální odpovědi asistenta, aby byly vidět rovnou
+/// u odpovědi, ne jen v kartě nástroje. Mezivýsledky (prázdné/mezikrokové screenshoty)
+/// zůstanou v kartě nástroje a nedělají v odpovědi prázdnou mezeru.
 public enum ToolImageDisplayNormalizer {
     public static func normalized(_ messages: [StoredMessage]) -> [StoredMessage] {
         var result = messages
@@ -587,7 +588,7 @@ public enum ToolImageDisplayNormalizer {
             guard message.role == .assistant,
                   !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   (message.toolCalls ?? []).isEmpty else { continue }
-            var images: [StoredAttachment] = []
+            var images: [StoredAttachment]?
             var j = i - 1
             while j >= 0 {
                 let previous = result[j]
@@ -597,15 +598,18 @@ public enum ToolImageDisplayNormalizer {
                     break
                 }
                 if previous.role == .tool, let attachments = previous.attachments {
-                    images.append(contentsOf: attachments.filter { $0.mimeType.hasPrefix("image/") })
+                    let imageAttachments = attachments.filter { $0.mimeType.hasPrefix("image/") }
+                    if !imageAttachments.isEmpty {
+                        images = imageAttachments
+                        break
+                    }
                 }
                 j -= 1
             }
-            guard !images.isEmpty else { continue }
-            let ordered = Array(images.reversed())
-            for image in ordered { hoistedAttachmentIDs.insert(image.id) }
+            guard let images else { continue }
+            for image in images { hoistedAttachmentIDs.insert(image.id) }
             let existing = result[i].attachments ?? []
-            result[i].attachments = existing + ordered.filter { image in
+            result[i].attachments = existing + images.filter { image in
                 !existing.contains(where: { $0.id == image.id })
             }
         }

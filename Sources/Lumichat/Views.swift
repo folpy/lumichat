@@ -1176,11 +1176,15 @@ struct MessageRowView: View {
         // Rámeček je nejvýš 520×420 pt → 1080 px na Retině bohatě stačí, plných 2048 px je zbytečných.
         if attachment.mimeType.hasPrefix("image/"),
            let image = viewModel.attachmentThumbnail(for: attachment, maxPixelSize: 1080) {
+            // Přesný rozměr podle poměru stran, aby ZStack těsně seděl na obrázku a tlačítko
+            // neviselo v prázdném pruhu flexibilního rámce.
+            let aspect = image.size.height > 0 ? image.size.width / image.size.height : 1
+            let width = min(520, 420 * aspect)
+            let height = width / aspect
             ZStack(alignment: .bottomTrailing) {
                 Image(nsImage: image)
                     .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 520, maxHeight: 420)
+                    .frame(width: width, height: height)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .contextMenu {
                         Button("Uložit obrázek jako…") {
