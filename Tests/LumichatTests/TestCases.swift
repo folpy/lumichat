@@ -520,8 +520,9 @@ public enum TestCases {
         checker.expectEqual(tools.first?.inputSchema["type"]?.stringValue, "object", "schéma nástroje")
         checker.expectEqual(tools.first?.inputSchema["$schema"], nil, "$schema ze schémat se odstraňuje (Chrome MCP ho vkládá)")
         checker.expectEqual(tools.first?.inputSchema["properties"]?["text"]?["$schema"], nil, "$schema se odstraňuje i vnořeně")
-        checker.expectEqual(MCPToolRegistry.exposedName(server: "můj server", tool: "echo"), "můj_server__echo", "exponované jméno nástroje")
+        checker.expectEqual(MCPToolRegistry.exposedName(server: "můj server", tool: "echo"), "m_j_server__echo", "exponované jméno nástroje")
         checker.expectEqual(MCPToolRegistry.exposedName(server: "chrome-devtools", tool: "navigate_page"), "chrome_devtools__navigate_page", "Chrome MCP – exponované jméno nástroje")
+        checker.expectEqual(MCPToolRegistry.exposedName(server: "aielder", tool: "search.web"), "aielder__search_web", "neplatné znaky v názvu MCP nástroje se nahradí")
         return TestResult(name: "MCP tools/list parsing a názvy nástrojů", failures: checker.failures)
     }
 

@@ -973,11 +973,13 @@ public actor MCPToolRegistry: ToolExecuting {
     }
 
     /// Jméno nástroje exponované modelu: "<server>__<tool>".
+    /// API povoluje jen ASCII písmena, číslice, `_` a `-`; ostatní znaky nahradíme `_`.
     public nonisolated static func exposedName(server: String, tool: String) -> String {
-        let sanitized = server.unicodeScalars.map { character in
-            CharacterSet.alphanumerics.contains(character) ? String(character) : "_"
-        }.joined()
-        return "\(sanitized)__\(tool)"
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        func sanitize(_ value: String) -> String {
+            value.unicodeScalars.map { allowed.contains($0) ? String($0) : "_" }.joined()
+        }
+        return "\(sanitize(server))__\(sanitize(tool))"
     }
 
     @discardableResult
