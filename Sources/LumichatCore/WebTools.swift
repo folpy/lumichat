@@ -13,6 +13,7 @@ public enum AgentCapabilities {
     - fetch_url stáhne URL (běžící webovou aplikaci, API i veřejnou stránku, včetně http://localhost:…) a vrátí její obsah bez JavaScriptu.
     - inspect_url stránku otevře v integrovaném prohlížeči, počká na vykreslení a vrátí snímek obrazovky jako obrázek, viditelný text, odkazy a ovládací prvky i informaci o přetečení stránky přes šířku okna. Šířku a výšku okna volitelně nastav (např. 1280×800 pro notebook, 390×844 pro mobil) – hodí se pro kontrolu responzivního rozložení.
     Když uživatel chce zkontrolovat běžící aplikaci nebo stránku, použij tyto nástroje a vycházej ze skutečně načteného obsahu/snímku – nikdy netvrď, že na běžící aplikaci nemáš přístup nebo že ji odsud nemůžeš otevřít. Když v seznamu nástrojů chybí MCP nástroje prohlížeče (např. chrome_devtools__navigate_page), neznamená to, že stránku otevřít nemůžeš – použij fetch_url/inspect_url. Adresu bez schématu doplň sama (localhost a .local přes http://, ostatní přes https://). Když adresu neznáš, zeptej se uživatele. Pro vizuální a responzivní kontrolu použij inspect_url, pro obsah/API a ověření odpovědi serveru fetch_url.
+    Když má uživatel od tebe dostat text k dalšímu předání nebo zkopírování (např. zadání či zprávu pro jiného agenta), zabal celý takový text do markdownového kódového bloku s jazykem `text` (trojité zpětné apostrofy), aby se v aplikaci zobrazil jako kopírovací box s tlačítkem Kopírovat. Kolem něj napiš jen krátký úvod a případně poznámku.
     """
 }
 
