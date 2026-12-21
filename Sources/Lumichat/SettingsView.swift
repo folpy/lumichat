@@ -464,10 +464,10 @@ private struct MCPTab: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    TextField("Název serveru", text: binding(server.id, \.name, default: ""))
-                        .textFieldStyle(.plain)
+                    Text(server.name)
                         .font(.callout.weight(.semibold))
-                        .accessibilityLabel("Název serveru")
+                        .lineLimit(1)
+                        .textSelection(.enabled)
                     Text(serverSubtitle(server))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -489,6 +489,13 @@ private struct MCPTab: View {
             }
 
             statusRow(for: server)
+
+            labeledField(
+                label: "Název serveru",
+                hint: "Jméno serveru v nastavení a v názvech jeho nástrojů v chatu.",
+                placeholder: "Název serveru",
+                text: binding(server.id, \.name, default: "")
+            )
 
             if !server.isChromeDevTools {
                 Picker("Typ serveru", selection: binding(server.id, \.transport, default: .stdio)) {
