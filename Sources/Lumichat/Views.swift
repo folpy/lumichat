@@ -1024,6 +1024,10 @@ struct MessageRowView: View {
         viewModel.toolCall(for: message.toolCallId ?? "")?.activityDescription ?? toolName
     }
 
+    private var messageCopied: Bool {
+        viewModel.copiedCode == message.content
+    }
+
     var body: some View {
         switch message.role {
         case .user:
@@ -1080,8 +1084,21 @@ struct MessageRowView: View {
                                 storedAttachmentView(attachment)
                             }
                         }
-                        HStack {
+                        HStack(spacing: 10) {
                             Spacer()
+                            Button {
+                                let pasteboard = NSPasteboard.general
+                                pasteboard.clearContents()
+                                pasteboard.setString(message.content, forType: .string)
+                                viewModel.markCodeCopied(message.content)
+                            } label: {
+                                Label(messageCopied ? "Zkopírováno" : "Kopírovat", systemImage: messageCopied ? "checkmark" : "doc.on.doc")
+                                    .font(.caption)
+                                    .foregroundStyle(messageCopied ? Color.green : Color.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Zkopírovat celou odpověď do schránky")
+                            .accessibilityLabel("Zkopírovat odpověď")
                             Button {
                                 viewModel.exportAssistantMessage(message.content)
                             } label: {
