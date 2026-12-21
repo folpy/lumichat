@@ -209,17 +209,15 @@ final class ChatViewModel {
     }
 
     func models(for provider: ProviderKind) -> [AIModel] {
-        switch provider {
-        case .deepSeek:
-            return provider.staticModels
-        case .openRouter, .openCodeGo:
-            let current = settings.model(for: provider)
-            var models = dynamicModelsCache[provider] ?? []
-            if !models.contains(where: { $0.id == current }) {
-                models.insert(AIModel(id: current), at: 0)
-            }
-            return models
+        let current = settings.model(for: provider)
+        var models = dynamicModelsCache[provider] ?? []
+        if models.isEmpty {
+            models = provider.staticModels
         }
+        if !models.contains(where: { $0.id == current }) {
+            models.insert(AIModel(id: current), at: 0)
+        }
+        return models
     }
 
     func recomputeNearBottom() {

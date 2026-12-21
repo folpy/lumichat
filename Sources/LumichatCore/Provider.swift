@@ -214,7 +214,6 @@ public struct OpenAICompatibleProvider: CompletionStreaming {
     }
 
     public func fetchModels(provider: ProviderKind, apiKey: String?) async throws -> [AIModel] {
-        if provider == .deepSeek { return provider.staticModels }
         let request = makeModelsRequest(provider: provider, apiKey: apiKey)
         let (data, response) = try await session.data(for: request)
         try Self.check(response: response, data: data)
@@ -291,9 +290,10 @@ public struct OpenAICompatibleProvider: CompletionStreaming {
                     let type = raw["type"]?.stringValue
                     guard type == nil || type == "chat" else { continue }
                 }
+                let name = raw["name"]?.stringValue ?? provider.staticModel(id: id)?.name
                 models.append(AIModel(
                     id: id,
-                    name: raw["name"]?.stringValue,
+                    name: name,
                     reasoningEfforts: reasoningEfforts(from: raw, provider: provider)
                 ))
             }
@@ -330,7 +330,9 @@ public struct OpenAICompatibleProvider: CompletionStreaming {
             }
             return efforts.isEmpty ? nil : efforts
         case .deepSeek:
-            return nil
+            // DeepSeek API neposílá efforty v seznamu modelů – doplníme je podle známého ID.
+            guard let id = model["id"]?.stringValue else { return nil }
+            return provider.staticModel(id: id)?.reasoningEfforts
         }
     }
 

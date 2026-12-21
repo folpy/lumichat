@@ -229,9 +229,13 @@ public enum TestCases {
         let oldCached = try? JSONDecoder().decode(AIModel.self, from: Data("{\"id\":\"m\",\"name\":\"M\"}".utf8))
         checker.expectEqual(oldCached?.reasoningEfforts, nil, "stará cache modelů bez effortů se dekóduje")
 
-        let deepseek = try? await OpenAICompatibleProvider().fetchModels(provider: .deepSeek, apiKey: nil)
-        checker.expectEqual(deepseek?.map(\.id), ["deepseek-chat", "deepseek-reasoner"], "statické DeepSeek modely")
+        let deepseekJSON = "{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-chat\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-reasoner\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-v4\",\"object\":\"model\",\"owned_by\":\"deepseek\"}]}"
+        let deepseek = try? OpenAICompatibleProvider.parseModels(data: Data(deepseekJSON.utf8), provider: .deepSeek)
+        checker.expectEqual(deepseek?.map(\.id), ["deepseek-chat", "deepseek-reasoner", "deepseek-v4"], "DeepSeek modely z API")
+        checker.expectEqual(deepseek?.first?.name, "DeepSeek Chat (V3)", "známý název DeepSeek modelu")
         checker.expectEqual(deepseek?.first?.reasoningEfforts, [.none, .low, .high, .max], "DeepSeek podporované efforty")
+        checker.expectEqual(deepseek?[2].reasoningEfforts, nil, "neznámý DeepSeek model bez effortů")
+        checker.expect(ProviderKind.deepSeek.hasDynamicModels, "DeepSeek načítá modely z API")
 
         let goJSON = """
         {"object":"list","data":[
@@ -249,7 +253,7 @@ public enum TestCases {
 
         let error = OpenAICompatibleProvider.httpError(status: 401, data: Data("{\"error\":{\"message\":\"bad key\"}}".utf8))
         checker.expect(error.localizedDescription.contains("bad key"), "HTTP chyba obsahuje zprávu serveru: \(error.localizedDescription)")
-        return TestResult(name: "Modely se dekódují, DeepSeek má statický seznam", failures: checker.failures)
+        return TestResult(name: "Modely se dekódují, DeepSeek načítá seznam z API", failures: checker.failures)
     }
 
     static func testEnginePlainText() async -> TestResult {

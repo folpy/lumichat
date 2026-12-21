@@ -58,14 +58,10 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
     }
 
     /// Poskytovatelé, jejichž seznam modelů se načítá z API (a cachuje na disk).
-    public var hasDynamicModels: Bool {
-        switch self {
-        case .openRouter, .openCodeGo: return true
-        case .deepSeek: return false
-        }
-    }
+    public var hasDynamicModels: Bool { true }
 
-    /// DeepSeek nabízí jen dva chat modely; OpenRouter a OpenCode Go vrací seznam z API.
+    /// Vestavěné modely pro DeepSeek – slouží jako náhrada před načtením z API
+    /// a jako zdroj známých názvů a podporovaných úrovní effortu.
     public var staticModels: [AIModel] {
         switch self {
         case .openRouter, .openCodeGo: return []
@@ -74,6 +70,10 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
             AIModel(id: "deepseek-reasoner", name: "DeepSeek Reasoner (R1)", reasoningEfforts: [.none, .low, .high, .max]),
         ]
         }
+    }
+
+    public func staticModel(id: String) -> AIModel? {
+        staticModels.first { $0.id == id }
     }
 
     public var defaultModel: String {
